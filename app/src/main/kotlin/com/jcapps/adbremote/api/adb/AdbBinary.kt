@@ -55,6 +55,8 @@ class AdbBinary(context: Context) {
     // obf: f11386 — filesDir/.android/adbkey (RSA private key, PEM)
     val adbKeyFile: File
 
+    private val uploadPath: String = ServerInstaller.uploadPath(context)
+
     init {
         val nativeLibraryDir = context.applicationInfo.nativeLibraryDir
         adbBinaryPath = if (Build.VERSION.SDK_INT >= 30) {
@@ -110,14 +112,13 @@ class AdbBinary(context: Context) {
         // obf: RunnableC0506 case 0
         val thread = Thread {
             try {
-                val serverPath = ServerInstaller.DEVICE_SERVER_PATH
                 val serverName = "." + ServerInstaller.SERVER_JAR
                 val stream = openServerShell()
                 currentStream = stream
                 // (original null-checks stdIn here)
                 stream.stdIn.let { stdIn ->
-                    val command = "adb -s " + serial + " shell 'export CLASSPATH=" + serverPath +
-                        ";app_process " + serverName + ' ' + serverAppClassNameWithEncryptedToken + '\''
+                    val command = "adb -s " + serial + " shell '" +
+                        launchScript(serverName, serverAppClassNameWithEncryptedToken) + '\''
                     // obf: AbstractC2860.f10440 / C0656.m2454("TOKEN: …") — app debug tree logger (no-op, unregistered)
                     writeLine(stdIn, command)
                 }
@@ -166,6 +167,23 @@ class AdbBinary(context: Context) {
         }
         serverThread = thread
         thread.start()
+    }
+
+    /**
+     * Runs on the device as long as this phone is connected (no single quotes inside).
+     *
+     * Rebuild: one server is shared by all phones (see the server's SharedServer). `--join`
+     * registers this phone, with this shell ($$) as proof that it is connected, and starts the
+     * server if none runs. Then the shell waits: when the server process is gone (killed, or
+     * replaced by a newer app's one) it joins again, when adb closes its input (read returns 1, a
+     * timeout > 128) it ends, and with it this phone's registration.
+     */
+    private fun launchScript(serverName: String, serverAppClassNameWithEncryptedToken: String): String {
+        val jar = ServerInstaller.DEVICE_SERVER_PATH
+        return "U=$uploadPath; [ -f \$U ] && mv -f \$U $jar; export CLASSPATH=$jar; " +
+            "while app_process $serverName $serverAppClassNameWithEncryptedToken --join \$\$; do " +
+            "read P X <${ServerInstaller.DEVICE_SERVER_INFO}; " +
+            "while [ -d /proc/\$P ]; do read -t 5 X; [ \$? = 1 ] && exit; done; done"
     }
 
     // obf: m5727 — open `adb -s <serial> shell`

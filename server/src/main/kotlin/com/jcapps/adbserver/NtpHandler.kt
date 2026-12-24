@@ -14,6 +14,8 @@ import com.koushikdutta.async.http.server.AsyncHttpServerResponse
 // obf: C0171 (EnumC0288 branch of mo143)
 class NtpHandler(param: Param, private val action: Action) : BaseHandler(param) { // obf: f355
 
+    override val slow get() = true
+
     // obf: EnumC0288 (GET = f614, SET = f613, DEL = f616)
     enum class Action {
         GET,    // GET  /ntp

@@ -31,13 +31,16 @@ import java.io.FileOutputStream
 // obf: C0243 (f506 = mode, f507 = context)
 class AppsHandler(param: Param, private val context: Context, private val mode: Mode) : BaseHandler(param) {
 
+    override val slow get() = true
+
     // obf: int f506 (0..3)
     enum class Mode { ICON, APP, APPS, RUNNING_APPS }
 
     // obf: mo143
     override fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         when (mode) {
-            Mode.ICON -> sendAppIcon(request, response)
+            // one at a time: all phones share the icon cache
+            Mode.ICON -> synchronized(AppsHandler::class.java) { sendAppIcon(request, response) }
             Mode.APP -> handleApp(request, response)
             Mode.APPS -> {
                 val pkgManager = context.packageManager

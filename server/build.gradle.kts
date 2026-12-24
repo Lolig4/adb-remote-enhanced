@@ -15,6 +15,7 @@ android {
         versionCode = 2
         versionName = property("serverVersion") as String
     }
+    buildFeatures { buildConfig = true } // VERSION_NAME, see SharedServer
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

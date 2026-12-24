@@ -25,6 +25,8 @@ import java.lang.reflect.Method
 // obf: C0118
 class IntentHandler(param: Param) : BaseHandler(param) {
 
+    override val slow get() = true
+
     override fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         val body = request.getBody<AsyncHttpRequestBody<*>>()
         if (body !is JSONObjectBody) {

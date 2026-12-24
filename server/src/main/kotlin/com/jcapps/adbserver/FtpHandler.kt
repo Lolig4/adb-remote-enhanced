@@ -8,6 +8,7 @@ import com.guichaguri.minimalftp.FTPServer
 import com.guichaguri.minimalftp.api.IFileSystem
 import com.guichaguri.minimalftp.api.IUserAuthenticator
 import com.guichaguri.minimalftp.impl.NativeFileSystem
+import com.koushikdutta.async.AsyncNetworkSocket
 import com.koushikdutta.async.http.body.AsyncHttpRequestBody
 import com.koushikdutta.async.http.body.JSONObjectBody
 import com.koushikdutta.async.http.server.AsyncHttpServerRequest
@@ -39,11 +40,14 @@ class FtpHandler(param: Param, private val action: Action) : BaseHandler(param) 
         when (action) {
             Action.START -> start(request, response)
             Action.STOP -> {
-                MiscUtils.ignoreExceptions { FtpServerManager.stop() } // obf: m354(C0191(2))
+                MiscUtils.ignoreExceptions { FtpServerManager.stop(phone(request)) } // obf: m354(C0191(2))
                 response.sendSuccess("FTP server stopped.")
             }
         }
     }
+
+    /** The calling phone (its token is checked and thus present). */
+    private fun phone(request: AsyncHttpServerRequest): String = request.headers.get("token")
 
     private fun start(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         val body = request.getBody<AsyncHttpRequestBody<*>>()
@@ -79,8 +83,13 @@ class FtpHandler(param: Param, private val action: Action) : BaseHandler(param) 
             val rootDir = if (dir.canRead()) dir else fallbackDir
             val username = params.username?.takeUnless { it.isBlank() }
             FtpServerManager.start(
-                params.ipAddress, params.port, rootDir, params.readOnly, params.passiveModeEnabled,
-                username, params.password,
+                phone(request),
+                params.ipAddress,
+                params.port,
+                FtpAccount(
+                    (request.socket as? AsyncNetworkSocket)?.remoteAddress?.address,
+                    rootDir, params.readOnly, params.passiveModeEnabled, username, params.password,
+                ),
             )
             response.sendSuccess("FTP server started.")
         } catch (e: Exception) {
@@ -102,36 +111,57 @@ data class FTPParams(
     @field:SerializedName("password") val password: String?,             // obf: f152 / m99
 )
 
-/** Holds the single running FTP server. */
+/** FTP settings of one phone; [address] = where the phone called from. */
+internal data class FtpAccount(
+    val address: InetAddress?,
+    val root: File,
+    val readOnly: Boolean,
+    val passiveModeEnabled: Boolean,
+    val username: String?, // null = anonymous
+    val password: String?,
+)
+
+/**
+ * The running FTP servers: one per port, shared by all phones that use this port, each with its own
+ * [FtpAccount]. (Rebuild: the original held a single server, so a phone opening its file browser
+ * cut off the transfers of every other phone.)
+ */
 internal object FtpServerManager {
 
-    // obf: AbstractC0353.f785
-    private var server: FtpServer? = null
+    private class Running(val accounts: FtpAccounts, val server: FtpServer)
+
+    // obf: AbstractC0353.f785 (the original: one server)
+    private val servers = HashMap<Pair<String, Int>, Running>() // by address and port
 
     // obf: AbstractC0353.m362 (FTPServer.listen(InetAddress, int) inlined)
+    @Synchronized
     @Throws(IOException::class)
-    fun start(
-        ipAddress: String,
-        port: Int,
-        dir: File,
-        readOnly: Boolean,
-        passiveModeEnabled: Boolean,
-        username: String?,
-        password: String?,
-    ) {
-        MiscUtils.ignoreExceptions { stop() } // obf: m354(C0191(2))
-        val fileSystem = FtpFileSystem(dir, readOnly)
-        val authenticator = FtpAuthenticator(fileSystem, username, password)
-        val ftpServer = FtpServer(authenticator)
-        server = ftpServer
-        ftpServer.passiveModeEnabled = passiveModeEnabled
-        ftpServer.listen(InetAddress.getByName(ipAddress), port)
+    fun start(phone: String, ipAddress: String, port: Int, account: FtpAccount) {
+        // unchanged settings: keep the phone's connections and transfers
+        if (servers[ipAddress to port]?.accounts?.get(phone) == account) return
+        MiscUtils.ignoreExceptions { stop(phone) } // obf: m354(C0191(2))
+        val running = servers.getOrPut(ipAddress to port) {
+            val accounts = FtpAccounts()
+            val server = FtpServer(accounts)
+            server.listen(InetAddress.getByName(ipAddress), port)
+            Running(accounts, server)
+        }
+        running.accounts.put(phone, account)
     }
 
+    /** Ends the FTP access of [phone]; a server without any account left is closed. */
     // obf: C0191 mode 2 (mo100)
-    fun stop() {
-        server?.close()
-        server = null // Fixed (rebuild): the original kept the closed instance
+    @Synchronized
+    fun stop(phone: String) {
+        val iterator = servers.values.iterator()
+        while (iterator.hasNext()) {
+            val running = iterator.next()
+            running.accounts.remove(phone)
+            if (running.accounts.isEmpty()) {
+                iterator.remove()
+                running.server.close()
+            }
+        }
     }
 }
 
@@ -141,12 +171,10 @@ internal object FtpServerManager {
  * Stock MinimalFTP 1.0.6 has no such switch, so [FtpConnection] removes them after construction.
  */
 // obf: C0317 (FTPServer; idleTimeout 300000, bufferSize 1024, explicitSecurity true = library defaults)
-internal class FtpServer(authenticator: IUserAuthenticator) : FTPServer(authenticator) {
-
-    var passiveModeEnabled = true // obf: f703
+internal class FtpServer(private val accounts: FtpAccounts) : FTPServer(accounts) {
 
     override fun createConnection(socket: Socket): FTPConnection =
-        FtpConnection(this, socket, idleTimeout, bufferSize, passiveModeEnabled)
+        FtpConnection(this, socket, idleTimeout, bufferSize, accounts.passiveModeFor(socket.inetAddress))
 }
 
 // obf: C0229 (FTPConnection; ConnectionHandler commands inlined)
@@ -157,6 +185,9 @@ internal class FtpConnection(
     bufferSize: Int,
     passiveModeEnabled: Boolean,
 ) : FTPConnection(server, socket, idleTimeout, bufferSize) {
+
+    val closed: Boolean get() = con.isClosed
+
     init {
         if (!passiveModeEnabled) {
             // RECON-UNSURE: emulation of the modified library. The original never registers these;
@@ -171,17 +202,42 @@ internal class FtpConnection(
 }
 
 /**
- * Single-user authenticator: the configured username/password, or anonymous login without
- * username (then "Ready!" right after connecting).
+ * Login for all phones that share a port. A connection is matched to an account by username and
+ * password; between equal logins (and to decide on an anonymous greeting) the account set up from
+ * the same address wins, then the newest. Without username it is "Ready!" right after connecting.
  */
-// obf: C0086 (fields f179 = fileSystem, f178 = username, f180 = password; methods inlined into C0229)
-internal class FtpAuthenticator(
-    private val fileSystem: FtpFileSystem,
-    private val username: String?,
-    private val password: String?,
-) : IUserAuthenticator {
+// obf: C0086 (single user; fields f179 = fileSystem, f178 = username, f180 = password; inlined into C0229)
+internal class FtpAccounts : IUserAuthenticator {
 
-    override fun needsUsername(con: FTPConnection): Boolean = username != null
+    private val accounts = LinkedHashMap<String, FtpAccount>() // by phone, newest last
+    private val connections = HashMap<FTPConnection, String>()
+
+    @Synchronized fun get(phone: String): FtpAccount? = accounts[phone]
+    @Synchronized fun isEmpty(): Boolean = accounts.isEmpty()
+    @Synchronized fun put(phone: String, account: FtpAccount) { accounts[phone] = account }
+
+    /** Removes the account and closes its connections. */
+    fun remove(phone: String) {
+        val open = synchronized(this) {
+            accounts.remove(phone)
+            connections.filterValues { it == phone }.keys.toList().onEach { connections.remove(it) }
+        }
+        open.forEach { MiscUtils.ignoreExceptions { it.close() } }
+    }
+
+    private fun best(address: InetAddress?, matches: (FtpAccount) -> Boolean): Map.Entry<String, FtpAccount>? {
+        val candidates = accounts.entries.filter { matches(it.value) }
+        return candidates.lastOrNull { it.value.address != null && it.value.address == address } ?: candidates.lastOrNull()
+    }
+
+    @Synchronized
+    fun passiveModeFor(address: InetAddress?): Boolean = best(address) { true }?.value?.passiveModeEnabled ?: true
+
+    @Synchronized
+    override fun needsUsername(con: FTPConnection): Boolean {
+        val own = accounts.values.filter { it.address != null && it.address == con.address }
+        return own.ifEmpty { accounts.values }.any { it.username != null }
+    }
 
     // RECON-UNSURE: the inlined check tests the USER argument (`str != null`), so a password is
     // always requested after USER; reconstructed as such.
@@ -189,16 +245,20 @@ internal class FtpAuthenticator(
         username != null
 
     // obf: m116
+    @Synchronized
     override fun authenticate(
         con: FTPConnection,
         address: InetAddress?,
         username: String?,
         password: String?,
     ): IFileSystem<File> {
-        if (this.username == username && this.password == password) {
-            return fileSystem
-        }
-        throw IUserAuthenticator.AuthException() // obf: C0281
+        val (phone, account) = best(con.address) { it.username == username && it.password == password }
+            // named and anonymous accounts share the port: the login was asked for, but means no user
+            ?: best(con.address) { it.username == null }.takeIf { username.equals("anonymous", ignoreCase = true) }
+            ?: throw IUserAuthenticator.AuthException() // obf: C0281
+        connections.keys.removeAll { (it as? FtpConnection)?.closed == true }
+        connections[con] = phone
+        return FtpFileSystem(account.root, account.readOnly)
     }
 }
 

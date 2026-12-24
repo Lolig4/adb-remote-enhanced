@@ -16,13 +16,16 @@ class DeviceHandler(param: Param, private val mode: Mode) : BaseHandler(param) {
 
     enum class Mode { DEVICE_INFO, PING, RUN, SCREENSHOT }
 
+    override val slow get() = mode != Mode.PING
+
     // obf: mo143
     override fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         when (mode) {
             Mode.DEVICE_INFO -> deviceInfo(response)
             Mode.PING -> ping(response)
             Mode.RUN -> runCommand(request, response)
-            Mode.SCREENSHOT -> screenshot(response)
+            // one at a time: all phones share the file (its open stream survives the next delete)
+            Mode.SCREENSHOT -> synchronized(DeviceHandler::class.java) { screenshot(response) }
         }
     }
 

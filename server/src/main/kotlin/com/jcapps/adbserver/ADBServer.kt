@@ -7,7 +7,6 @@ import com.koushikdutta.async.AsyncServer
 import com.koushikdutta.async.http.server.AsyncHttpServer
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
@@ -26,30 +25,21 @@ object ADBServer {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        val daemon = args.firstOrNull() == "--daemon"
+        if (!daemon) {
+            join(args)
+            return
+        }
         // obf: C0191(0).mo100() with System.err muted (hidden-API reflection warnings)
         val originalErr = System.err
         System.setErr(PrintStream(ByteArrayOutputStream()))
         val context: Context? = Workarounds.apply()
         System.setErr(originalErr)
         // Never null in practice (FakeContext is a singleton); kept from the original.
-        if (context == null) {
-            println("Failed to start ADBServer.\n")
-            return
-        }
-        println("ADBServer started.\n")
-        val encryptedToken = if (args.isNotEmpty()) args[0] else null
+        if (context == null) exit(1)
 
         val server = AsyncHttpServer() // obf: C0159 (+ mListeners f330, mListenCallback C0284 f329)
-        // Without an argument the original decrypts "". RECON-UNSURE: whether doFinal() on empty
-        // input throws (-> random UUID nobody knows, every request gets "Invalid token.") or
-        // returns "" (-> token "", still never equal to a missing header) depends on the crypto
-        // provider; either way behaviour is kept as in the original.
-        val token = try {
-            decryptToken(encryptedToken ?: "")
-        } catch (e: Exception) {
-            UUID.randomUUID().toString()
-        }
-        val param = Param(Gson(), token) // obf: C0174(new C0344() = Gson(), token)
+        val param = Param(Gson()) // obf: C0174(new C0344() = Gson(), token)
 
         // Route order exactly as in the original (AsyncHttpServerRouter get = m216, post = m219).
         server.post("/ftp/start", FtpHandler(param, FtpHandler.Action.START))          // C0171 + EnumC0177.f371
@@ -79,16 +69,39 @@ object ADBServer {
         server.post("/apk/upload", ApkHandler(param, context, ApkHandler.Mode.UPLOAD))
         server.post("/apk/install", ApkHandler(param, context, ApkHandler.Mode.INSTALL))
 
-        MirrorServer.start(token) // rebuild addition: live mirroring on port 3126
-
         // R8 inlined AsyncHttpServer.listen(AsyncServer, int) -> AsyncServer.listen(null, port,
         // mListenCallback) here: C0219.f443 = AsyncServer.getDefault(), RunnableC0168 = the listen
         // runnable (ServerSocketChannel bound to the wildcard address, OP_ACCEPT, mListeners.add).
-        try {
-            server.listen(AsyncServer.getDefault(), PORT)
-        } catch (e: Exception) {
+        // Rebuild: null = port busy; a server that was just stopped may need a moment to release it.
+        var tries = 0
+        while (server.listen(AsyncServer.getDefault(), PORT) == null) {
+            if (++tries > 25) exit(1)
+            Thread.sleep(200)
         }
-        keepAlive()
+        MirrorServer.start() // rebuild addition: live mirroring on port 3126
+        SharedServer.announce()
+        SharedServer.awaitIdle() // the server itself runs on AsyncServer's thread
+        exit(0)
+    }
+
+    /** `<encryptedToken> --join <pid>`: registers a phone with the shared server, then exits. */
+    private fun join(args: Array<String>) {
+        val shellPid = args.getOrNull(2)?.toIntOrNull()
+        val joined = try {
+            shellPid != null && SharedServer.join(decryptToken(args[0]), shellPid)
+        } catch (e: Exception) {
+            System.err.println(e.toString())
+            false
+        }
+        if (joined) println("ADBServer started.\n") else System.err.println("Failed to start ADBServer.")
+        System.out.flush()
+        exit(if (joined) 0 else 1)
+    }
+
+    /** Ends the process at once (AsyncServer's thread is not a daemon thread). */
+    private fun exit(status: Int): Nothing {
+        Runtime.getRuntime().halt(status)
+        throw IllegalStateException()
     }
 
     /**
@@ -113,16 +126,5 @@ object ADBServer {
         val decoded = Base64.decode(encrypted, Base64.DEFAULT)
         val decrypted = cipher.doFinal(decoded)
         return String(decrypted, Charsets.UTF_8)
-    }
-
-    /** Keeps the main thread (and so the process) alive; the server runs on AsyncServer's thread. */
-    // obf: AbstractC0182.start
-    // Fixed (rebuild): the original busy-waited (`while (true) {}`), burning one CPU core at 100%
-    // for the whole lifetime of the server. Sleeping keeps the process alive just as well.
-    @JvmStatic
-    private fun keepAlive() {
-        while (true) {
-            Thread.sleep(Long.MAX_VALUE)
-        }
     }
 }

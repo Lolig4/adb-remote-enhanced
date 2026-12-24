@@ -1,6 +1,7 @@
 package com.jcapps.adbremote.api.adb
 
 import android.content.Context
+import android.provider.Settings
 import com.jcapps.adbremote.BuildConfig
 import com.jcapps.adbremote.NativeConfig
 import com.jcapps.adbremote.api.adb.commands.AdbBinaryCommand
@@ -100,12 +101,13 @@ class ServerInstaller(
      * "Still working on it ..."), otherwise reports success when the push exited 1 and its output
      * contains "1 file pushed".
      *
-     * Command: `adb -s <serial> push <serverFilePath> <DEVICE_SERVER_PATH>`
+     * Command: `adb -s <serial> push <serverFilePath> <uploadPath>`
      */
     // obf: m3345
     fun pushServer(attempt: Int, serverFilePath: String, serial: String, callback: (Boolean) -> Unit) {
+        val uploadPath = contextRef.get()?.let { uploadPath(it) } ?: return callback(false)
         adb.runCommands(
-            listOf(AdbBinaryCommand.Command("adb -s $serial push $serverFilePath $DEVICE_SERVER_PATH")),
+            listOf(AdbBinaryCommand.Command("adb -s $serial push $serverFilePath $uploadPath")),
             3000L,
         ) { result ->
             if (result.type == CommandStatus.TIMEOUT) {
@@ -131,6 +133,19 @@ class ServerInstaller(
 
         /** Where the server is pushed to and started from on the device (hidden file). */
         const val DEVICE_SERVER_PATH: String = "/data/local/tmp/.$SERVER_JAR"
+
+        /** Written by the shared server: `<pid> <start time> <version>`. */
+        const val DEVICE_SERVER_INFO: String = "/data/local/tmp/.adbremote_server/server"
+
+        /**
+         * Where this installation pushes the server to; the launch command then renames it to
+         * [DEVICE_SERVER_PATH] in one step. Phones connecting at the same time would otherwise
+         * start a jar the other one is still writing.
+         */
+        fun uploadPath(context: Context): String {
+            val id = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) + context.packageName
+            return DEVICE_SERVER_PATH + "." + Integer.toHexString(id.hashCode())
+        }
 
         val ASSET_SERVER_PATH: String = "server" + File.separator + SERVER_JAR
 

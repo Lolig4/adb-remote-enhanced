@@ -13,6 +13,8 @@ import java.io.File
 // obf: C0240 (f498 = context)
 class PerformanceHandler(param: Param, private val context: Context) : BaseHandler(param) {
 
+    override val slow get() = true
+
     // obf: mo143
     override fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         var cpuList: List<Performance.CPU> = emptyList() // obf: C0166.f339 (EmptyList)

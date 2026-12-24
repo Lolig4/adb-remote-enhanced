@@ -19,6 +19,8 @@ import java.io.File
 // obf: C0329 (f725 = param, f726 = context)
 class SupportedAppsHandler(param: Param, private val context: Context) : BaseHandler(param) {
 
+    override val slow get() = true
+
     // obf: mo143
     override fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
         // (the dex re-assigns null when the value is null: a no-op)

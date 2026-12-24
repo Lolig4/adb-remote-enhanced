@@ -20,6 +20,7 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
@@ -32,7 +33,7 @@ import kotlin.concurrent.thread
  * - client -> server (any time): `byte 1, byte action, int x, int y` touch in video pixels
  *   (action 0 down, 1 up, 2 move), `byte 2, int keyCode` key press.
  *
- * One client at a time; a new connection ends the previous stream.
+ * Several phones can watch at once; a new connection of the same phone ends its previous stream.
  *
  * Capture, encoder setup and event injection follow scrcpy (Genymobile, Apache License 2.0):
  * virtual display via DisplayManager/SurfaceControl, MediaCodec surface input, InputManager.
@@ -42,27 +43,27 @@ object MirrorServer {
     const val FLAG_CONFIG = 1
     const val FLAG_KEY = 2
 
-    @Volatile private var current: Socket? = null
+    private val sessions = ConcurrentHashMap<String, Socket>() // by the phone's token
 
-    fun start(token: String) {
+    fun start() {
         thread(name = "mirror-accept", isDaemon = true) {
             val server = try { ServerSocket(PORT) } catch (e: IOException) { println("Mirror: port $PORT busy"); return@thread }
             while (true) {
                 val socket = try { server.accept() } catch (e: IOException) { continue }
-                runCatching { current?.close() }
-                current = socket
                 thread(name = "mirror-session", isDaemon = true) {
-                    try { session(socket, token) } catch (e: Throwable) { println("Mirror: ${e.message}") }
+                    try { session(socket) } catch (e: Throwable) { println("Mirror: ${e.message}") }
                     finally { runCatching { socket.close() } }
                 }
             }
         }
     }
 
-    private fun session(socket: Socket, token: String) {
+    private fun session(socket: Socket) {
         socket.tcpNoDelay = true
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-        if (readLine(input) != token) return
+        val token = readLine(input)
+        if (token == null || !SharedServer.isAllowed(token)) return
+        sessions.put(token, socket)?.let { old -> runCatching { old.close() } }
         val params = readLine(input)?.split(' ') ?: return
         val maxSize = params.getOrNull(0)?.toIntOrNull() ?: 1280
         val bitRate = params.getOrNull(1)?.toIntOrNull() ?: 4_000_000
@@ -76,12 +77,16 @@ object MirrorServer {
         thread(name = "mirror-control", isDaemon = true) {
             try { control(input, injector) } catch (_: IOException) { runCatching { socket.close() } }
         }
-        stream(out, info, w, h, bitRate)
+        try {
+            stream(socket, out, info, w, h, bitRate)
+        } finally {
+            sessions.remove(token, socket)
+        }
     }
 
     // ---------------------------------------------------------------- video
 
-    private fun stream(out: DataOutputStream, info: DisplayData, w: Int, h: Int, bitRate: Int) {
+    private fun stream(socket: Socket, out: DataOutputStream, info: DisplayData, w: Int, h: Int, bitRate: Int) {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
@@ -98,7 +103,8 @@ object MirrorServer {
         val bufferInfo = MediaCodec.BufferInfo()
         try {
             var chunk = ByteArray(0)
-            while (true) {
+            // a still screen may produce no frames, then only this check notices a client that left
+            while (!socket.isClosed) {
                 val index = codec.dequeueOutputBuffer(bufferInfo, 1_000_000)
                 if (index < 0) continue
                 val buffer = codec.getOutputBuffer(index)

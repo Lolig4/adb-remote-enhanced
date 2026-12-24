@@ -3,10 +3,14 @@ package com.jcapps.adbserver
 import com.koushikdutta.async.http.server.AsyncHttpServerRequest
 import com.koushikdutta.async.http.server.AsyncHttpServerResponse
 import com.koushikdutta.async.http.server.HttpServerRequestCallback
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 
 /**
  * Base of every endpoint. Logs the request to stdout, checks the `token` header against
- * [Param.token] and only then dispatches to [handle].
+ * the registered phones ([SharedServer]) and only then dispatches to [handle].
  *
  * In the dex, R8 devirtualized AndroidAsync's `HttpServerRequestCallback.onRequest` into [onRequest]
  * (obf m144) and the router stores `AbstractC0106` directly.
@@ -27,12 +31,28 @@ abstract class BaseHandler(val param: Param) : HttpServerRequestCallback {
             path = "$path?$query"
         }
         println("\n" + request.method + ": " + path + '\n')
-        if (request.headers.get("token") == param.token) {
-            handle(request, response)
+        val token = request.headers.get("token")
+        if (token != null && SharedServer.isAllowed(token)) {
+            if (slow) {
+                // Rebuild: off the server thread, so one phone's slow request does not hold up the
+                // others; one worker per phone keeps the order of its own requests
+                WORKERS.getOrPut(token) { Executors.newSingleThreadExecutor(DaemonThreads) }.execute {
+                    try {
+                        handle(request, response)
+                    } catch (e: Exception) {
+                        response.sendError(e.toString())
+                    }
+                }
+            } else {
+                handle(request, response)
+            }
         } else {
             response.sendError("Invalid token.")
         }
     }
+
+    /** Runs shell commands or other slow work: handled off the server thread. */
+    protected open val slow: Boolean get() = false
 
     // obf: mo143
     abstract fun handle(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse)
@@ -62,5 +82,10 @@ abstract class BaseHandler(val param: Param) : HttpServerRequestCallback {
     private fun sendResponse(response: AsyncHttpServerResponse, body: BaseResponse<*>) {
         response.headers.set("Content-Type", "application/json; charset=utf-8")
         response.send(param.gson.toJson(body, BaseResponse::class.java))
+    }
+
+    private companion object {
+        val WORKERS = ConcurrentHashMap<String, ExecutorService>()
+        val DaemonThreads = ThreadFactory { Thread(it, "phone-worker").apply { isDaemon = true } }
     }
 }
