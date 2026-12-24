@@ -6,7 +6,7 @@ the original app as readable, buildable Kotlin source; every later commit is a d
 on top of it (see
 [Changes compared to the original](#changes-compared-to-the-original)).
 
-Current version: **1.2.0** (versionCode 7, server 1.2.0).
+Current version: **1.2.1** (versionCode 8, server 1.2.1).
 
 ## Modules
 
@@ -82,6 +82,11 @@ on every build. Bugs fixed on the way (each marked `Fixed (rebuild)` in the code
   above the navigation bar, pinned toolbar.
 - **APK sideload to the TV** ("Sideload App"): pick APKs on the phone and install them on the TV
   through the server (`/apk/*` routes); the list keeps the right icons while scrolling.
+- **Several phones at once**: all phones share one server on the TV. The original started one per
+  phone; only the first got the port, every other phone was answered "Invalid token.". Each phone
+  now registers its own token, the server runs independently of the phone that started it (it
+  exits 5 minutes after the last one left) and is replaced by a newer app's server. Mirroring and
+  FTP logins are separate per phone, and a slow request no longer blocks the other phones.
 - **One connection state for the whole app**: pages derive "device not reachable" from a shared
   connection status instead of pinging on their own; errors appear right away in headline style.
 - **Wording**: "Device" everywhere instead of "TV"/"server"; NTP, FTP and file dialogs show the
