@@ -3,8 +3,7 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
 }
 
 // Release signing: same machine-local keystore.properties as :app (falls back to the debug key)
@@ -13,7 +12,7 @@ val signingProps: Properties? = rootProject.file("keystore.properties").takeIf {
 
 android {
     namespace = "dev.adbremote.navhelper"
-    compileSdk = 35
+    compileSdk = 37
     defaultConfig {
         applicationId = "dev.adbremote.navhelper"
         minSdk = 24
@@ -22,11 +21,9 @@ android {
         versionName = "0.1"
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions { jvmTarget = "11" }
-    sourceSets["main"].java.srcDirs("src/main/kotlin")
     signingConfigs {
         if (signingProps != null) create("release") {
             storeFile = rootProject.file(signingProps.getProperty("storeFile"))

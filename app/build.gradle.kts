@@ -1,14 +1,16 @@
 import java.util.Properties
+import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.EncryptionMethod
 
 buildscript {
-    dependencies { classpath("net.lingala.zip4j:zip4j:2.11.5") } // packs the server asset (see packServerAsset)
+    dependencies { classpath(libs.zip4j) } // packs the server asset (see packServerAsset)
 }
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp")
-    id("kotlin-parcelize")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.kotlin.parcelize)
 }
 
 /** Server jar file name, derived from serverVersion in gradle.properties. */
@@ -20,7 +22,7 @@ val signingProps: Properties? = rootProject.file("keystore.properties").takeIf {
 
 android {
     namespace = "com.jcapps.adbremote"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.jcapps.adbremote"
@@ -41,14 +43,9 @@ android {
 
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions { jvmTarget = "11" }
-
-    sourceSets["main"].java.srcDirs("src/main/kotlin")
-    // the server jar is built from :server (see packServerAsset), not taken from the original APK
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/serverAsset"))
 
     lint {
         abortOnError = false
@@ -88,105 +85,114 @@ android {
             isShrinkResources = false
         }
     }
-    sourceSets["qa"].java.srcDirs("src/qa/kotlin")
 }
 
 dependencies {
     // Kotlin / Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation(libs.kotlinx.coroutines.android)
 
     // AndroidX UI / Core
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.core:core-splashscreen:1.0.1")   // installSplashScreen() in MainActivity (SplashScreen.Impl im Original)
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.fragment:fragment-ktx:1.8.1")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("androidx.coordinatorlayout:coordinatorlayout:1.2.0")
-    implementation("androidx.drawerlayout:drawerlayout:1.2.0")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("androidx.documentfile:documentfile:1.0.1")    // DocumentFile in den Transfer-Workern (FilesActivity)
-    implementation("androidx.viewpager2:viewpager2:1.1.0")
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
-    implementation("androidx.preference:preference-ktx:1.2.1")
-    implementation("androidx.emoji2:emoji2:1.5.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)   // installSplashScreen() in MainActivity (SplashScreen.Impl im Original)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.fragment.ktx)
+    implementation(libs.androidx.constraintlayout)
+    implementation(libs.androidx.coordinatorlayout)
+    implementation(libs.androidx.drawerlayout)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.documentfile)    // DocumentFile in den Transfer-Workern (FilesActivity)
+    implementation(libs.androidx.viewpager2)
+    implementation(libs.androidx.swiperefreshlayout)
+    implementation(libs.androidx.preference.ktx)
+    implementation(libs.androidx.emoji2)
 
     // Lifecycle
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
-    implementation("androidx.lifecycle:lifecycle-process:2.8.3")   // ProcessLifecycleOwner (AdbRemoteApp)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.process)   // ProcessLifecycleOwner (AdbRemoteApp)
 
     // Room (dao.Fav)
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 
     // WorkManager
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
+    implementation(libs.androidx.work.runtime.ktx)
 
     // Startup / ProfileInstaller / Window
-    implementation("androidx.startup:startup-runtime:1.1.1")
-    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
-    implementation("androidx.window:window:1.3.0")
+    implementation(libs.androidx.startup.runtime)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.androidx.window)
 
     // Custom Tabs / WebKit
-    implementation("androidx.browser:browser:1.8.0")
-    implementation("androidx.webkit:webkit:1.11.0")
+    implementation(libs.androidx.browser)
+    implementation(libs.androidx.webkit)
 
     // Material & UI-Extras
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("com.google.android.flexbox:flexbox:3.0.0")
-    implementation("com.airbnb.android:lottie:6.4.0")
-    implementation("com.tbuonomo:dotsindicator:5.0")
+    implementation(libs.material)
+    implementation(libs.flexbox)
+    implementation(libs.lottie)
+    implementation(libs.dotsindicator)
 
     // Google Play
-    implementation("com.google.android.play:review-ktx:2.0.1")
-    implementation("com.google.android.gms:play-services-oss-licenses:17.1.0")
+    implementation(libs.play.review)
+    implementation(libs.play.oss.licenses)
 
 
     // Krypto (adbkey)
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation(libs.bouncycastle)
 
     // HTTP: Retrofit auf OkHttp
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
-    implementation("com.google.code.gson:gson:2.11.0")              // String "Gson 2.11.0" im Original
+    implementation(libs.retrofit)
+    implementation(libs.retrofit.converter.gson)
+    implementation(libs.gson)              // String "Gson 2.11.0" im Original
 
     // Bildladen (coil.fetch.*, ViewTarget im Original)
-    implementation("io.coil-kt:coil:2.7.0")
+    implementation(libs.coil)
     // Markdown (what_is_new.md / acknowledgement.md; commonmark + Markwon-Plugins)
-    implementation("io.noties.markwon:core:4.6.2")
-    implementation("io.noties.markwon:linkify:4.6.2")      // LinkifyPlugin (C0554 case 0)
+    implementation(libs.markwon.core)
+    implementation(libs.markwon.linkify)      // LinkifyPlugin (C0554 case 0)
     // the server jar is a password-protected zip (AesExtraDataRecord)
-    implementation("net.lingala.zip4j:zip4j:2.11.5")
+    implementation(libs.zip4j)
     // java.nio.file-Backport fuer den FTP-FileSystemProvider (MaterialFiles-Stil)
-    implementation("me.zhanghai.android.retrofile:library:1.1.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.retrofile)
+    implementation(libs.okhttp)
 
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
-    implementation("commons-net:commons-net:3.11.1")  // FTP-Client (Original: ftp.FTPFileEntryParser)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
+    implementation(libs.commons.net)  // FTP-Client (Original: ftp.FTPFileEntryParser)
     // VENDORED: cgutman AndroidADB (als lokales Modul :adblib ODER JitPack)
     // implementation("com.github.cgutman:AdbLib:<rev>")  // oder project(":adblib")
 }
 
-// The app ships the on-device server as assets/<serverJar>: a password-protected zip
-// (password NativeConfig.aes128Key) holding the :server APK, which ServerInstaller unpacks and
-// starts on the TV via app_process.
-val packServerAsset by tasks.registering {
-    val serverApk = project(":server").layout.buildDirectory.file("outputs/apk/release/server-release.apk")
-    val outDir = layout.buildDirectory.dir("generated/serverAsset")
-    dependsOn(":server:assembleRelease")
-    inputs.file(serverApk)
-    outputs.dir(outDir)
-    doLast {
-        val dir = outDir.get().asFile.apply { deleteRecursively(); mkdirs() }
-        val staged = File(temporaryDir, serverJar)
-        serverApk.get().asFile.copyTo(staged, overwrite = true)
-        val params = net.lingala.zip4j.model.ZipParameters().apply {
+/**
+ * The app ships the on-device server as assets/<jarName>: a password-protected zip (password
+ * NativeConfig.aes128Key) holding the :server APK, which ServerInstaller unpacks and starts on the
+ * TV via app_process.
+ */
+@CacheableTask
+abstract class PackServerAsset : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val serverApk: RegularFileProperty
+    @get:Input abstract val jarName: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun pack() {
+        val dir = outputDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+        val params = ZipParameters().apply {
             isEncryptFiles = true
-            encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.AES
+            encryptionMethod = EncryptionMethod.AES
+            fileNameInZip = jarName.get()
         }
-        net.lingala.zip4j.ZipFile(File(dir, serverJar), "y7bK&0lvJh8p1qLU".toCharArray())
-            .addFile(staged, params)
+        ZipFile(File(dir, jarName.get()), "y7bK&0lvJh8p1qLU".toCharArray()).use { it.addFile(serverApk.get().asFile, params) }
     }
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(packServerAsset) }
+
+val packServerAsset = tasks.register<PackServerAsset>("packServerAsset") {
+    dependsOn(":server:assembleRelease")
+    serverApk = rootProject.layout.projectDirectory.file("server/build/outputs/apk/release/server-release.apk")
+    jarName = serverJar
+}
+
+androidComponents {
+    onVariants { it.sources.assets?.addGeneratedSourceDirectory(packServerAsset, PackServerAsset::outputDir) }
+}

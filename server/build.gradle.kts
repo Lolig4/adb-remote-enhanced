@@ -1,13 +1,12 @@
 // On-device server (assets/server_v<serverVersion>.jar, see gradle.properties): an APK started on the TV via `app_process`.
 // Reconstructed from the original server_v1.1.0.jar (com.jcapps.adbserver 1.1.0, versionCode 2).
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
 }
 
 android {
     namespace = "com.jcapps.adbserver"
-    compileSdk = 35
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.jcapps.adbserver"
         minSdk = 21
@@ -17,11 +16,9 @@ android {
     }
     buildFeatures { buildConfig = true } // VERSION_NAME, see SharedServer
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions { jvmTarget = "11" }
-    sourceSets["main"].java.srcDirs("src/main/kotlin")
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -32,7 +29,7 @@ android {
 }
 
 dependencies {
-    implementation("com.koushikdutta.async:androidasync:3.1.0")   // AsyncHttpServer (HTTP API)
-    implementation("com.google.code.gson:gson:2.11.0")             // "GSON (2.11.0)" strings
-    implementation("com.guichaguri:minimalftp:1.0.6")              // FTP server for /ftp/start (RECON-UNSURE: library identity)
+    implementation(libs.androidasync)   // AsyncHttpServer (HTTP API)
+    implementation(libs.gson)             // "GSON (2.11.0)" strings
+    implementation(libs.minimalftp)              // FTP server for /ftp/start (RECON-UNSURE: library identity)
 }

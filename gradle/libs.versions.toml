@@ -1,0 +1,62 @@
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+ksp = "2.3.16"
+lifecycle = "2.8.3"
+room = "2.8.5"
+retrofit = "2.11.0"
+markwon = "4.6.2"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+
+[libraries]
+kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+androidasync = { module = "com.koushikdutta.async:androidasync", version = "3.1.0" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version = "1.7.0" }
+androidx-browser = { module = "androidx.browser:browser", version = "1.8.0" }
+androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version = "2.1.4" }
+androidx-coordinatorlayout = { module = "androidx.coordinatorlayout:coordinatorlayout", version = "1.2.0" }
+androidx-core-ktx = { module = "androidx.core:core-ktx", version = "1.13.1" }
+androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version = "1.0.1" }
+androidx-documentfile = { module = "androidx.documentfile:documentfile", version = "1.0.1" }
+androidx-drawerlayout = { module = "androidx.drawerlayout:drawerlayout", version = "1.2.0" }
+androidx-emoji2 = { module = "androidx.emoji2:emoji2", version = "1.5.0" }
+androidx-fragment-ktx = { module = "androidx.fragment:fragment-ktx", version = "1.8.1" }
+androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
+androidx-lifecycle-runtime-ktx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
+androidx-preference-ktx = { module = "androidx.preference:preference-ktx", version = "1.2.1" }
+androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version = "1.3.1" }
+androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version = "1.3.2" }
+androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
+androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+androidx-startup-runtime = { module = "androidx.startup:startup-runtime", version = "1.1.1" }
+androidx-swiperefreshlayout = { module = "androidx.swiperefreshlayout:swiperefreshlayout", version = "1.1.0" }
+androidx-viewpager2 = { module = "androidx.viewpager2:viewpager2", version = "1.1.0" }
+androidx-webkit = { module = "androidx.webkit:webkit", version = "1.11.0" }
+androidx-window = { module = "androidx.window:window", version = "1.3.0" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version = "2.9.0" }
+bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version = "1.78.1" }
+coil = { module = "io.coil-kt:coil", version = "2.7.0" }
+commons-net = { module = "commons-net:commons-net", version = "3.11.1" }
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version = "2.1.2" }
+dotsindicator = { module = "com.tbuonomo:dotsindicator", version = "5.0" }
+flexbox = { module = "com.google.android.flexbox:flexbox", version = "3.0.0" }
+gson = { module = "com.google.code.gson:gson", version = "2.11.0" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version = "1.8.1" }
+lottie = { module = "com.airbnb.android:lottie", version = "6.4.0" }
+markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
+markwon-linkify = { module = "io.noties.markwon:linkify", version.ref = "markwon" }
+material = { module = "com.google.android.material:material", version = "1.12.0" }
+minimalftp = { module = "com.guichaguri:minimalftp", version = "1.0.6" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version = "4.12.0" }
+play-oss-licenses = { module = "com.google.android.gms:play-services-oss-licenses", version = "17.1.0" }
+play-review = { module = "com.google.android.play:review-ktx", version = "2.0.1" }
+retrofile = { module = "me.zhanghai.android.retrofile:library", version = "1.1.1" }
+retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }
+retrofit-converter-gson = { module = "com.squareup.retrofit2:converter-gson", version.ref = "retrofit" }
+zip4j = { module = "net.lingala.zip4j:zip4j", version = "2.11.5" }
