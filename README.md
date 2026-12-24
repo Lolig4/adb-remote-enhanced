@@ -6,7 +6,7 @@ the original app as readable, buildable Kotlin source; every later commit is a d
 on top of it (see
 [Changes compared to the original](#changes-compared-to-the-original)).
 
-Current version: **1.2.1** (versionCode 8, server 1.2.1).
+Current version: **1.2.2** (versionCode 9, server 1.2.2).
 
 ## Modules
 
@@ -87,6 +87,14 @@ on every build. Bugs fixed on the way (each marked `Fixed (rebuild)` in the code
   now registers its own token, the server runs independently of the phone that started it (it
   exits 5 minutes after the last one left) and is replaced by a newer app's server. Mirroring and
   FTP logins are separate per phone, and a slow request no longer blocks the other phones.
+- **Updates come from this repository**: on start the app asks GitHub for the latest release and
+  offers it when it is newer. The original's remote configuration (its own update prompts and
+  website mirrors) is no longer queried.
+- **Safe file transfers**: moving a folder no longer deletes the source when listing or copying it
+  failed; interrupted transfers pause instead of counting as done, and resume without two copies
+  writing to the same file.
+- **ADB authorization**: the public key is sent in the format the device expects, so "Always
+  allow" is remembered.
 - **One connection state for the whole app**: pages derive "device not reachable" from a shared
   connection status instead of pinging on their own; errors appear right away in headline style.
 - **Wording**: "Device" everywhere instead of "TV"/"server"; NTP, FTP and file dialogs show the
@@ -144,7 +152,9 @@ Install on the TV, then allow restricted settings and enable the service:
 
 ## Building
 
-Requirements: JDK 21, Android SDK (compileSdk 35), Gradle 8.13 (wrapper included).
+Requirements: JDK 27 (`JAVA_HOME`), Android SDK platform 37 and build-tools 37. The wrapper brings
+Gradle 9.9.4; the Android plugin 9.5.3 compiles Kotlin 2.5 itself. All versions are in
+`gradle/libs.versions.toml`, the app and server versions in `gradle.properties`.
 
     ./gradlew :app:assembleRelease          # app/build/outputs/apk/release/app-release.apk (R8)
     ./gradlew :app:assembleQa               # test build without R8, see below
