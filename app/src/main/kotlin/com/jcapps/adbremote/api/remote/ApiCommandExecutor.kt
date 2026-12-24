@@ -40,6 +40,7 @@ class ApiCommandExecutor(
     /** Starts the consumer loop. */
     // (inlined at MainActivity C1204.m831: `c2916.f10596 = launch(scope) { C3593 }`)
     fun start() {
+        job?.cancel()
         job = scope.launch {
             // obf: C3593 (jadx failed; reconstructed from smali-dumps/C3593)
             for (command in commands) {

@@ -19,20 +19,21 @@ import com.jcapps.adbremote.utils.Logger
 import com.jcapps.adbremote.utils.killAdbServer
 import com.jcapps.adbremote.utils.parsePrivateKey
 import com.jcapps.adbremote.utils.readPrivateKey
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.spec.RSAPrivateCrtKeySpec
 import java.security.spec.RSAPublicKeySpec
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Owns the ADB connection lifecycle: selecting/saving the active [AdbDevice], starting the
@@ -47,10 +48,16 @@ class MainViewModel(
 ) : ViewModel() {
 
     // obf: f3173 — set once the socket authenticated successfully (disables the give-up path)
+    @Volatile
     private var connectingFlag: Boolean = false
 
     // obf: f3176 — socket connect attempt counter
+    @Volatile
     private var attempt: Int = 0
+
+    // bumped on connect/teardown: callbacks of an older connect chain are dropped
+    @Volatile
+    private var generation = 0
 
     // obf: f3177 — server start/connect coroutine
     private var connectJob: Job? = null
@@ -71,14 +78,12 @@ class MainViewModel(
     var serverInstaller: ServerInstaller? = null
 
     // obf: f3184 — live ADB client
+    @Volatile
     var adbClient: AdbClient? = null
         private set
 
     // obf: f3174 — adb-binary shell helper (used by MainActivity in BINARY control mode)
     val deviceHelper: AdbDeviceHelper
-
-    // obf: f3181 — IO scope for the socket loop
-    private val ioScope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 
     // obf: f3180 — currently selected/connected device (initialised from the default saved device)
     val device: MutableStateFlow<AdbDevice?> = MutableStateFlow(adbPrefs.getDefault())
@@ -102,6 +107,8 @@ class MainViewModel(
         Logger.log("Connecting to " + adbDevice.name)
         device.value = adbDevice
         connectionState.value = ConnectionState.CONNECTING
+        generation++
+        connectJob?.cancel()
         startServer(adbDevice)
     }
 
@@ -135,15 +142,17 @@ class MainViewModel(
                 KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
             }
         }
-        adbClient = AdbClient(AdbConnection(keyPair))
+        val client = AdbClient(AdbConnection(keyPair))
+        adbClient = client
         enqueueConnect()
-        socketJob = ioScope.launch {
+        // obf: f3181 — the socket loop
+        socketJob = viewModelScope.launch(Dispatchers.IO) {
             // obf: C1801
-            var done = false
-            while (isActive && !done) {
+            while (isActive) {
                 try {
-                    val result = adbClient?.processNext()
-                    if (result !is AuthResult) continue
+                    // interruptible: cancel() must release the thread blocked on the empty queue
+                    val result = runInterruptible { client.processNext() } ?: continue
+                    ensureActive()
                     when (result) {
                         AuthResult.SUCCESS -> {
                             connectingFlag = true
@@ -155,12 +164,13 @@ class MainViewModel(
                                     // obf: C1218
                                     onConnectionFailed?.invoke()
                                 }
-                                done = true
                             } else {
                                 Logger.log("ADB socket connection failed.")
-                                connectSocket(false)
+                                delay(1000L) // a refused connection fails at once
+                                // Main: adbClient/socketJob are not thread safe; this cancels this loop
+                                withContext(Dispatchers.Main) { connectSocket(false) }
                             }
-                            cancel()
+                            break
                         }
                         AuthResult.REQUIRES_AUTH -> {
                             Logger.log("Waiting user authentication ...")
@@ -168,13 +178,15 @@ class MainViewModel(
                                 // obf: C3155
                                 onAuthRequired?.invoke()
                             }
-                            done = true
-                            cancel()
+                            break
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
+                    ensureActive() // closed on purpose: do not reconnect
                     Logger.log("ADB socket connection interrupted. Reconnecting ...")
-                    adbClient?.queue?.clear()
+                    client.queue.clear()
                     enqueueConnect()
                     delay(1000L)
                 }
@@ -184,6 +196,7 @@ class MainViewModel(
 
     // obf: m1893 — start the on-device server for the device (b.m979(adb, ip, port, 2000L, cb))
     fun startServer(targetDevice: AdbDevice) {
+        val ownGeneration = generation
         connectJob = adb.connect(targetDevice.ipAddress, targetDevice.port, 2000L) { type, result ->
             // obf: C2097 case 3
             val log = StringBuilder()
@@ -206,25 +219,30 @@ class MainViewModel(
                 CommandResultType.SUCCESS -> {
                     Logger.log("Connected! Preparing ADB server ...")
                     serverInstaller?.install(targetDevice.serial) { success ->
-                        // obf: C3629 case 8
-                        if (success) {
-                            Logger.log("ADB server prepared.")
-                            connectionState.value = ConnectionState.CONNECTED
-                            onConnected?.invoke()
-                        } else {
-                            connectJob = viewModelScope.launch(Dispatchers.IO) {
+                        // obf: C3629 case 8 (may arrive on an IO thread, and after a disconnect)
+                        viewModelScope.launch {
+                            if (ownGeneration != generation) return@launch
+                            if (success) {
+                                Logger.log("ADB server prepared.")
+                                connectionState.value = ConnectionState.CONNECTED
+                                onConnected?.invoke()
+                            } else {
                                 // obf: C0495
                                 delay(1000L)
-                                withContext(Dispatchers.Main) {
-                                    // obf: C2576
-                                    Logger.log("Reconnecting to " + targetDevice.name)
-                                    startServer(targetDevice)
-                                }
+                                if (ownGeneration != generation) return@launch
+                                // obf: C2576
+                                Logger.log("Reconnecting to " + targetDevice.name)
+                                startServer(targetDevice)
                             }
                         }
                     }
                 }
-                CommandResultType.RETRY, CommandResultType.FAILURE -> startServer(targetDevice)
+                CommandResultType.RETRY, CommandResultType.FAILURE -> {
+                    connectJob = viewModelScope.launch {
+                        delay(1000L) // an unreachable device fails at once
+                        startServer(targetDevice)
+                    }
+                }
             }
         }
     }
@@ -237,19 +255,19 @@ class MainViewModel(
 
     // obf: m1895 — cancel the socket job and close the ADB client
     fun closeClient() {
-        runCatching {
-            socketJob?.cancel()
-            adbClient?.close()
-            adbClient = null
-        }
+        socketJob?.cancel()
+        adbClient?.close()
+        adbClient = null
     }
 
     override fun onCleared() {
         teardown()
+        deviceHelper.stop()
     }
 
     // obf: m1896 — full teardown: adb.stop(), cancel connect job + serverInstaller job, closeClient()
     fun teardown() {
+        generation++
         adb.stop()
         connectJob?.cancel()
         serverInstaller?.job?.cancel()
@@ -280,7 +298,8 @@ class MainViewModel(
         command.append(device.value?.serial)
         command.append(" shell input keyevent ")
         command.append(keyCode)
-        connectJob = adb.runCommands(listOf(AdbBinaryCommand.Command(command.toString())), 1000L) {
+        // not stored in connectJob: that would lose the handle of a pending connect
+        adb.runCommands(listOf(AdbBinaryCommand.Command(command.toString())), 1000L) {
             // obf: C0728 default case — result ignored
         }
     }

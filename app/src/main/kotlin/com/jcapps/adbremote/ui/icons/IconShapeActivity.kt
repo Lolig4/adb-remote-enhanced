@@ -112,14 +112,18 @@ class IconShapeActivity : BaseActivity() {
     private fun setupCorner(binding: ItemIconShapeParamBinding, @StringRes title: Int, corner: IconShape.Corner, onChanged: (IconShape.Corner) -> Unit) {
         binding.title.setText(title)
         binding.textParamValue.text = "${corner.size}%"
+        // listeners of an earlier setup (before an import) would write their old corner back
+        binding.slider.clearOnChangeListeners()
+        var current = corner
         binding.slider.value = corner.size.toFloat()
         binding.inputArrowDropDown.text = cornerFamilies[corner.family]
         // obf: ViewOnClickListenerC2344 case 0
         binding.inputArrowDropDown.setOnClickListener {
-            val family = corner.family
+            val family = current.family
             // obf: C0582 case 4
             val selectedFamily: (Int) -> Unit = {
-                onChanged(corner.copy(family = it))
+                current = current.copy(family = it)
+                onChanged(current)
                 binding.inputArrowDropDown.text = cornerFamilies[it]
                 updatePreview()
             }
@@ -138,7 +142,8 @@ class IconShapeActivity : BaseActivity() {
         // obf: C2207 case 0
         binding.slider.addOnChangeListener { _, value, _ ->
             val size = value.toInt()
-            onChanged(corner.copy(size = size))
+            current = current.copy(size = size)
+            onChanged(current)
             binding.textParamValue.text = "$size%"
             updatePreview()
         }
@@ -148,14 +153,17 @@ class IconShapeActivity : BaseActivity() {
     private fun setupEdge(binding: ItemIconShapeParamBinding, @StringRes title: Int, edge: IconShape.Edge, onChanged: (IconShape.Edge) -> Unit) {
         binding.title.setText(title)
         binding.textParamValue.text = "${edge.size}%"
+        binding.slider.clearOnChangeListeners()
+        var current = edge
         binding.slider.value = edge.size.toFloat()
         binding.inputArrowDropDown.text = edgeTypes[edge.type]
         // obf: ViewOnClickListenerC2344 case 1
         binding.inputArrowDropDown.setOnClickListener {
-            val type = edge.type
+            val type = current.type
             // obf: C0582 case 5
             val selectedType: (Int) -> Unit = {
-                onChanged(edge.copy(type = it))
+                current = current.copy(type = it)
+                onChanged(current)
                 binding.inputArrowDropDown.text = edgeTypes[it]
                 updatePreview()
             }
@@ -174,7 +182,8 @@ class IconShapeActivity : BaseActivity() {
         // obf: C2207 case 1
         binding.slider.addOnChangeListener { _, value, _ ->
             val size = value.toInt()
-            onChanged(edge.copy(size = size))
+            current = current.copy(size = size)
+            onChanged(current)
             binding.textParamValue.text = "$size%"
             updatePreview()
         }

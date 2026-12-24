@@ -76,7 +76,8 @@ class NavService : AccessibilityService() {
                     hit?.let { selNode = it.node; selRect = Rect(it.rect); selId = it.id; selVisible = Rect(it.visible); click() }
                 }
                 "DRAG" -> {
-                    val f = (intent.getStringExtra("xy") ?: "").split(",").map { it.trim().toFloat() }
+                    val f = (intent.getStringExtra("xy") ?: "").split(",").mapNotNull { it.trim().toFloatOrNull() }
+                    if (f.size != 4) return
                     dbgMoveMs = intent.getLongExtra("ms", 0L)
                     HOLD_MS = intent.getLongExtra("hold", HOLD_MS)
                     collect(); val n = selNode
@@ -95,12 +96,16 @@ class NavService : AccessibilityService() {
         val filter = IntentFilter().apply {
             listOf("DEBUG", "TARGET_ADD", "TARGET_REMOVE", "DUMP", "DRAG", "CLICK").forEach { addAction("$ACTION_PREFIX$it") }
         }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_EXPORTED) else registerReceiver(receiver, filter)
+        // exported for adb only: the shell holds DUMP, other apps must not drive the service
+        val perm = android.Manifest.permission.DUMP
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, perm, null, RECEIVER_EXPORTED)
+        else registerReceiver(receiver, filter, perm, null)
         Log.i(TAG, "connected, targets=${prefs.targets} flags=0x${Integer.toHexString(serviceInfo.flags)} caps=${serviceInfo.capabilities}")
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(receiver) }
+        runCatching { unregisterReceiver(receiver) }.onFailure { Log.w(TAG, "unregister failed", it) }
+        handler.removeCallbacksAndMessages(null) // long press, key repeat and settle polls
         removeOverlay()
         super.onDestroy()
     }
@@ -125,7 +130,12 @@ class NavService : AccessibilityService() {
         if (activePkg != null && activePkg != pkg) pausedPkgs.remove(activePkg)
         activePkg = pkg
         selRect = null; selId = null; selNode = null
-        if (isActive()) { ensureOverlay(); scheduleRefresh() } else removeOverlay()
+        if (isActive()) { ensureOverlay(); scheduleRefresh() } else {
+            // the key-up / queued presses of this app must not act on the next one
+            handler.removeCallbacks(longPress); handler.removeCallbacks(repeater)
+            repeatDir = null; pendingKeys.clear()
+            removeOverlay()
+        }
     }
 
     private fun isActive(): Boolean {
@@ -347,7 +357,7 @@ class NavService : AccessibilityService() {
             // progress bar: finger down on its knob, left/right drag it (held key: faster); any
             // other key lifts the finger (the app seeks there)
             if (sideways && isPlayerSeekbar(sel.node)) {
-                if (event.action == KeyEvent.ACTION_DOWN) scrub(sel.node, dir!!, event.repeatCount)
+                if (event.action == KeyEvent.ACTION_DOWN) scrub(sel.node, dir, event.repeatCount)
                 return true
             }
             if (scrubbing) {
@@ -416,6 +426,7 @@ class NavService : AccessibilityService() {
     private fun scrub(bar: AccessibilityNodeInfo, dir: Dir, repeat: Int) {
         bar.refresh()
         val ri = bar.rangeInfo ?: return
+        if (ri.max <= ri.min) return // not loaded yet: the position would be NaN
         val r = Rect().also { bar.getBoundsInScreen(it) }
         // the knob runs between the bar's ends minus half a knob (measured: ~36 px at 1080p)
         val pad = r.height() * 1.1f
@@ -666,7 +677,8 @@ class NavService : AccessibilityService() {
     // ------------------------------------------------------------------ gestures
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
-        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        // StrokeDescription throws on negative coordinates
+        val path = Path().apply { moveTo(x1.coerceAtLeast(0f), y1.coerceAtLeast(0f)); lineTo(x2.coerceAtLeast(0f), y2.coerceAtLeast(0f)) }
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(), null, null)
     }
 
@@ -895,9 +907,10 @@ class NavService : AccessibilityService() {
         val extra = if (vertical) learnedSlopY else 8f + len * 0.05f
         val ex = x2 + dx / len * (slop + extra); val ey = y2 + dy / len * (slop + extra)
         // fast move (sideways rows lose movement above ~2 px/ms), then hold the finger still before lifting: no fling, no overshoot
-        val move = Path().apply { moveTo(x1, y1); lineTo(ex, ey) }
+        // coerced: StrokeDescription throws on negative coordinates
+        val move = Path().apply { moveTo(x1.coerceAtLeast(0f), y1.coerceAtLeast(0f)); lineTo(ex.coerceAtLeast(0f), ey.coerceAtLeast(0f)) }
         val first = GestureDescription.StrokeDescription(move, 0, if (dbgMoveMs > 0) dbgMoveMs else if (vertical) 150L else maxOf(150L, (hypot(ex - x1, ey - y1) / 1.8f).toLong()), true)
-        val hold = Path().apply { moveTo(ex, ey); lineTo(ex, ey + 0.1f) }
+        val hold = Path().apply { moveTo(ex.coerceAtLeast(0f), ey.coerceAtLeast(0f)); lineTo(ex.coerceAtLeast(0f), ey.coerceAtLeast(0f) + 0.1f) }
         val second = first.continueStroke(hold, 0, HOLD_MS, false)
         val t0 = SystemClock.uptimeMillis()
         // where the probe will end up: the drag moves the content exactly (x2-x1, y2-y1)
@@ -916,7 +929,7 @@ class NavService : AccessibilityService() {
             // position right away (selection scrolls only), correct it once the content stands still
             val show = then == null && probe != null && probe == selNode && predicted != null
             if (show) {
-                val vis = Rect(predicted!!).also { if (!it.intersect(screenRect())) it.setEmpty() }
+                val vis = Rect(predicted).also { if (!it.intersect(screenRect())) it.setEmpty() }
                 selRect = Rect(vis); selVisible = Rect(vis)
                 settling++
                 if (scrolling > 0) scrolling--
@@ -1032,7 +1045,9 @@ class NavService : AccessibilityService() {
     }
 
     private fun removeOverlay() {
-        overlay?.let { runCatching { windowManager.removeView(it) } }
+        overlay?.let { view ->
+            runCatching { windowManager.removeView(view) }.onFailure { Log.w(TAG, "overlay remove failed", it) }
+        }
         overlay = null
     }
 
@@ -1079,9 +1094,12 @@ class NavService : AccessibilityService() {
 
     private fun describe(t: Target) = (t.label ?: t.id?.substringAfterLast('/') ?: t.node.className?.toString()?.substringAfterLast('.') ?: "?").take(30)
 
+    @Suppress("DEPRECATION") // the replacement (getChecked) needs API 36
+    private fun checked(n: AccessibilityNodeInfo) = n.isChecked
+
     /** Checked/selected state of the node or a descendant (radio button inside a list row). */
     private fun subChecked(n: AccessibilityNodeInfo, d: Int = 0): Boolean {
-        if (n.isChecked || n.isSelected) return true
+        if (checked(n) || n.isSelected) return true
         if (d >= 3) return false
         for (i in 0 until n.childCount) { val c = n.getChild(i) ?: continue; if (subChecked(c, d + 1)) return true }
         return false
@@ -1099,7 +1117,7 @@ class NavService : AccessibilityService() {
         windows.forEach { w -> Log.i(TAG, "WINDOW type=${w.type} title=${w.title}"); w.root?.let { walk(it, 1) } }
         collect()
         Log.i(TAG, "STATE scrolling=$scrolling settling=$settling sel=${selRect?.toShortString()} frame=${overlay?.selection?.toShortString()}")
-        nav.targets.forEach { Log.i(TAG, "TARGET ${describe(it)} rect=${it.rect.toShortString()} vis=${it.visible.toShortString()} container=${it.container?.rect?.toShortString()} h=${it.container?.horizontal} checked=${it.node.isChecked} selected=${it.node.isSelected} sub=${subChecked(it.node)}") }
+        nav.targets.forEach { Log.i(TAG, "TARGET ${describe(it)} rect=${it.rect.toShortString()} vis=${it.visible.toShortString()} container=${it.container?.rect?.toShortString()} h=${it.container?.horizontal} checked=${checked(it.node)} selected=${it.node.isSelected} sub=${subChecked(it.node)}") }
     }
 
     companion object {

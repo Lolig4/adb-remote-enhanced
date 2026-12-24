@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.util.AttributeSet
+import android.util.SparseArray
 import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.appcompat.widget.AppCompatImageView
@@ -141,6 +142,9 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
     // obf: f1539
     private val centerIconDrawable: Drawable?
 
+    // Direction icons by resource id, so onDraw does not load them on every frame.
+    private val iconCache = SparseArray<Drawable>(4)
+
     // pressed-state flags (obf: f1534 center, f1557 up, f1537 down, f1562 left, f1566 right)
     private var isCenterPressed = false
     private var isUpPressed = false
@@ -236,7 +240,7 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
             drawable.bounds = rect2
             drawable.draw(canvas)
         }
-        val up = ContextCompat.getDrawable(context, dpadUpIcon)!!
+        val up = directionIcon(dpadUpIcon)
         up.setTint(dpadIconsTint)
         val upY = (outerRadius - centerRadius) / 2f
         rect2.set(
@@ -247,7 +251,7 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
         )
         up.bounds = rect2
         up.draw(canvas)
-        val down = ContextCompat.getDrawable(context, dpadDownIcon)!!
+        val down = directionIcon(dpadDownIcon)
         down.setTint(dpadIconsTint)
         val downY = (centerRadius + outerRadius) / 2f + outerRadius
         rect2.set(
@@ -258,7 +262,7 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
         )
         down.bounds = rect2
         down.draw(canvas)
-        val left = ContextCompat.getDrawable(context, dpadLeftIcon)!!
+        val left = directionIcon(dpadLeftIcon)
         left.setTint(dpadIconsTint)
         val leftX = (outerRadius - centerRadius) / 2f
         rect2.set(
@@ -269,7 +273,7 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
         )
         left.bounds = rect2
         left.draw(canvas)
-        val right = ContextCompat.getDrawable(context, dpadRightIcon)!!
+        val right = directionIcon(dpadRightIcon)
         right.setTint(dpadIconsTint)
         val rightX = (centerRadius + outerRadius) / 2f + outerRadius
         rect2.set(
@@ -281,6 +285,9 @@ class ControlPadView(context: Context, attrs: AttributeSet) :
         right.bounds = rect2
         right.draw(canvas)
     }
+
+    private fun directionIcon(res: Int): Drawable =
+        iconCache[res] ?: ContextCompat.getDrawable(context, res)!!.mutate().also { iconCache.put(res, it) }
 
     override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean = false
 

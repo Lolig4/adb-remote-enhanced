@@ -33,6 +33,10 @@ class InstallActivity : BaseActivity() {
         listeners += listener
     }
 
+    fun removeOnInstalledListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)

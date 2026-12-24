@@ -13,6 +13,8 @@ import com.jcapps.adbremote.provider.ftp.FtpClientHelper
 import com.jcapps.adbremote.provider.ftp.FtpFileSystemProvider
 import com.jcapps.adbremote.provider.ftp.FtpPath
 import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.IOException
 import java8.nio.file.Path
 
 /*
@@ -27,7 +29,8 @@ import java8.nio.file.Path
 // obf: AbstractC0913.m2789
 fun generateUniqueName(originalName: String, fileNotExists: (String) -> Boolean): String {
     val dotIndex = originalName.lastIndexOf('.')
-    val (baseName, extension) = if (dotIndex != -1) {
+    // A leading dot marks a hidden file, not an extension.
+    val (baseName, extension) = if (dotIndex > 0) {
         Pair(originalName.substring(0, dotIndex), originalName.substring(dotIndex + 1))
     } else {
         Pair(originalName, null)
@@ -49,29 +52,26 @@ fun FtpAuthority.getPath(path: String): FtpPath =
 
 /**
  * Transfer items for [path]: the file itself, or every file/folder below a folder (files first,
- * each level sorted by name). Empty when missing or on error.
+ * each level sorted by name).
+ *
+ * Fixed (rebuild): throws when [path] is missing or cannot be listed. The original returned an empty
+ * list, so moving a folder counted as done and then deleted the source with everything in it.
  */
 // obf: AbstractC0999.m2982
-fun listFilesRecursively(path: Path): List<ProgressFTPFile> =
-    runCatching {
-        val ftpFile = FtpClientHelper.getFileOrNull(path)
-        if (ftpFile == null) {
-            emptyList()
-        } else if (ftpFile.isFile) {
-            listOf(
-                ProgressFTPFile(
-                    0, ftpFile.name, ftpFile.name, ftpFile.size, false,
-                    (path as FtpPath).resolve(ftpFile.name), ftpFile.mimeType, emptyList(),
-                ),
-            )
-        } else if (ftpFile.isDirectory) {
-            val files = ArrayList<ProgressFTPFile>()
-            collectFiles(path, files, emptyList())
-            files
-        } else {
-            emptyList()
-        }
-    }.getOrElse { emptyList() }
+@Throws(IOException::class)
+fun listFilesRecursively(path: Path): List<ProgressFTPFile> {
+    val ftpFile = FtpClientHelper.getFileOrNull(path) ?: throw FileNotFoundException(path.toString())
+    return when {
+        ftpFile.isFile -> listOf(
+            ProgressFTPFile(
+                0, ftpFile.name, ftpFile.name, ftpFile.size, false,
+                (path as FtpPath).resolve(ftpFile.name), ftpFile.mimeType, emptyList(),
+            ),
+        )
+        ftpFile.isDirectory -> ArrayList<ProgressFTPFile>().also { collectFiles(path, it, emptyList()) }
+        else -> throw IOException("Neither a file nor a folder: $path")
+    }
+}
 
 // obf: AbstractC0999.m2937
 private fun collectFiles(path: Path, files: ArrayList<ProgressFTPFile>, subDirs: List<String>) {

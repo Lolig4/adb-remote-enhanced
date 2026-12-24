@@ -48,7 +48,7 @@ fun AdbBinary.pair(
     listOf(
         AdbBinaryCommand.Command("adb pair $ipAddress:$port"),
         AdbBinaryCommand.Expect("Enter pairing code"),
-        AdbBinaryCommand.Command(pairingCode.toString()),
+        AdbBinaryCommand.Command(pairingCode.toString().padStart(6, '0')), // codes may start with 0
     ),
     20000L,
 ) {
@@ -87,12 +87,13 @@ fun AdbBinary.devices(
     // obf: C2192 case 0
     val output = it.output
     if (output != null && output.contains("List of devices attached")) {
-        val devices = output.trimIndent()
-            .substringAfter("\n")
-            .split("\n")
+        val devices = output
+            .substringAfter("List of devices attached") // daemon messages may precede it
+            .lines()
             .filter { line -> line.isNotBlank() }
-            .map { line ->
+            .mapNotNull { line ->
                 val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size < 2) return@mapNotNull null
                 val serial = parts[0].trim()
                 val state = when (parts[1]) {
                     "device" -> DeviceStatus.CONNECTED

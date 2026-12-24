@@ -21,6 +21,7 @@ class HidMouse(
     val position: Position = Position(currentTimeMillis = System.currentTimeMillis())
 
     // obf: f5610 — pointer sensitivity / scale factor
+    @Volatile
     var sensitivity: Float = 0f
 
     // obf: f5611

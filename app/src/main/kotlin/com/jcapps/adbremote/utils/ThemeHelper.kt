@@ -23,9 +23,7 @@ fun applyTheme(theme: String?) {
 fun Context.getColorFromAttr(@AttrRes attr: Int): Int {
     val typedValue = TypedValue()
     theme.resolveAttribute(attr, typedValue, true)
-    var colorRes = typedValue.resourceId
-    if (colorRes == 0) {
-        colorRes = typedValue.data
-    }
-    return ContextCompat.getColor(this, colorRes)
+    // Without a resource id, data is the colour value itself.
+    val colorRes = typedValue.resourceId
+    return if (colorRes != 0) ContextCompat.getColor(this, colorRes) else typedValue.data
 }

@@ -40,7 +40,7 @@ class ZoomableImageView(context: Context, attrs: AttributeSet) : ShapeableImageV
     private val suppMatrix = Matrix()
 
     // obf: f1617
-    private lateinit var scroller: OverScroller
+    private val scroller: OverScroller
 
     // obf: f1618
     var swipeToDismissEnabled: Boolean = false
@@ -53,7 +53,7 @@ class ZoomableImageView(context: Context, attrs: AttributeSet) : ShapeableImageV
     private var debugText: String = ""
 
     // obf: f1621
-    private lateinit var scaleDetector: ScaleGestureDetector
+    private val scaleDetector: ScaleGestureDetector
 
     // obf: f1622
     private val displayRectF: RectF? = RectF()
@@ -72,7 +72,7 @@ class ZoomableImageView(context: Context, attrs: AttributeSet) : ShapeableImageV
     var disallowPagingWhenZoomed: Boolean = false
 
     // obf: f1627
-    private lateinit var tapDetector: GestureDetector
+    private val tapDetector: GestureDetector
 
     // obf: f1628
     private var dismissAnimator: ValueAnimator? = null

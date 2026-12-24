@@ -1,11 +1,13 @@
 package com.jcapps.adbremote.api.adb
 
+import android.util.Base64
 import com.jcapps.adbremote.api.adb.stream.Message
 import com.jcapps.adbremote.api.adb.stream.MessageHeader
 import com.jcapps.adbremote.api.adb.stream.bytesToInt
 import com.jcapps.adbremote.api.adb.stream.createMessage
 import com.jcapps.adbremote.model.AuthResult
 import com.jcapps.adbremote.model.ConnectionResult
+import java.io.DataInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -99,7 +101,14 @@ class AdbConnection(
             buffer.put(rr.toByteArray().reversedArray(), 0, size)
             buffer.putInt(exponent)
             writeMessage(
-                createMessage("AUTH", buffer.array() + " user@adbremote.app\u0000".toByteArray(Charsets.UTF_8), 50331648, 0),
+                createMessage(
+                    "AUTH",
+                    // Fixed (rebuild): the key blob must be Base64; sent raw, the device showed a prompt for
+                    // an empty key, and accepting it never authorized this app
+                    Base64.encode(buffer.array(), Base64.NO_WRAP) + " user@adbremote.app\u0000".toByteArray(Charsets.UTF_8),
+                    50331648,
+                    0,
+                ),
             )
             socket?.soTimeout = 10000
             val connected = readMessage()
@@ -122,6 +131,7 @@ class AdbConnection(
      */
     // (inlined in C0180.m1876)
     fun connect(ipAddress: String, port: Int, connectionTimeout: Int, socketTimeout: Int): ConnectionResult {
+        close() // a reconnect on the same client must not leak the previous socket
         val address = InetSocketAddress(ipAddress, port)
         socket = Socket()
         socket!!.tcpNoDelay = true
@@ -142,8 +152,10 @@ class AdbConnection(
             ConnectionResult(AuthResult.SUCCESS, message.toString(), null)
         } catch (e: Exception) {
             if (e is AdbUnauthorizedException) {
+                // the socket stays open: the prompt on the device belongs to this connection
                 ConnectionResult(AuthResult.REQUIRES_AUTH, null, null)
             } else {
+                close()
                 ConnectionResult(AuthResult.FAILURE, null, e)
             }
         }
@@ -153,9 +165,9 @@ class AdbConnection(
     // obf: m2492
     fun readMessage(): Message {
         val headerBytes = ByteArray(24)
-        val input = inputStream!!
-        val read = input.read(headerBytes)
-        if (read != 24) throw IllegalStateException("Read $read header bytes, expected 24")
+        // readFully: a single TCP read may return only part of a header or payload
+        val input = DataInputStream(inputStream!!)
+        input.readFully(headerBytes)
         val command = bytesToInt(headerBytes.copyOfRange(0, 4))
         val arg0 = bytesToInt(headerBytes.copyOfRange(4, 8))
         val arg1 = bytesToInt(headerBytes.copyOfRange(8, 12))
@@ -165,10 +177,7 @@ class AdbConnection(
         if (command.inv() != magic) throw IllegalArgumentException("invert command must equal to magic.")
         val header = MessageHeader(command, arg0, arg1, dataLength, dataCrc32, magic)
         val data = ByteArray(dataLength)
-        val dataRead = inputStream!!.read(data)
-        if (dataRead != dataLength) {
-            throw IllegalArgumentException("Read $dataRead data bytes, expected $dataLength")
-        }
+        input.readFully(data)
         var checksum = 0
         for (i in 0 until dataLength) checksum += data[i].toInt() and 0xFF
         if (checksum == header.dataCrc32 || header.dataCrc32 == 0) {

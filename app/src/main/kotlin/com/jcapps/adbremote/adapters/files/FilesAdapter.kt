@@ -74,10 +74,10 @@ class FilesAdapter(
                 ?: MimeTypeIcon.GENERIC
         }
         binding.icon.load(icon.resource)
-        var info = ftpFile.timestamp.format()
-        if (ftpFile.isFile) {
-            info = formatFileSize(ftpFile.size) + ", " + info
-        }
+        // Null when the server's listing has no parsable date.
+        val date = ftpFile.timestamp?.format()
+        val size = if (ftpFile.isFile) formatFileSize(ftpFile.size) else null
+        val info = listOfNotNull(size, date).joinToString(", ")
         binding.textFileInfo.text = info
     }
 

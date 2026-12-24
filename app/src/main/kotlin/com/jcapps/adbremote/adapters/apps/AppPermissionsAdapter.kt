@@ -47,7 +47,8 @@ class AppPermissionsAdapter(
         init {
             // obf: ViewOnClickListenerC2376 case 3
             binding.root.setOnClickListener {
-                val permission = differ.currentList[absoluteAdapterPosition]
+                val permission = differ.currentList.getOrNull(absoluteAdapterPosition)
+                    ?: return@setOnClickListener
                 onItemClicked(permission)
             }
         }

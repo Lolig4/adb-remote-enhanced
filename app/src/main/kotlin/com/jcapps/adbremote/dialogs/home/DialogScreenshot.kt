@@ -29,6 +29,7 @@ import com.jcapps.adbremote.views.StateView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,23 +81,22 @@ class DialogScreenshot : BaseBottomSheet<DialogScreenshotBinding>() {
                 return@registerForActivityResult
             }
             binding.btnSave.isEnabled = false
-            job = lifecycleScope.launch(Dispatchers.IO) {
+            val contentResolver = requireContext().contentResolver
+            job = lifecycleScope.launch {
                 // obf: C1757
-                val isSuccess = runCatching {
-                    val bitmap = drawable.bitmap
-                    requireContext().contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-                    }
-                    true
-                }.getOrElse { false }
-                launch(Dispatchers.Main) {
-                    // obf: C0736
-                    Logger.log("Screenshot saved.")
-                    binding.btnSave.isEnabled = true
-                    onScreenshotSaved?.invoke(isSuccess)
-                    isSaved = true
-                    dismiss()
+                val isSuccess = withContext(Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { outputStream ->
+                            drawable.bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+                        } == true
+                    }.getOrDefault(false)
                 }
+                // obf: C0736
+                if (isSuccess) Logger.log("Screenshot saved.")
+                binding.btnSave.isEnabled = true
+                onScreenshotSaved?.invoke(isSuccess)
+                isSaved = true
+                dismiss()
             }
         }
 
@@ -153,7 +153,7 @@ class DialogScreenshot : BaseBottomSheet<DialogScreenshotBinding>() {
         val token: String = NativeConfig.apiInterceptorToken
         val request = ImageRequest.Builder(requireContext())
             .data(screenshotUrl)
-            .addHeader("token", token ?: "")
+            .addHeader("token", token)
             .target(
                 // obf: i5 (Target.onSuccess)
                 onSuccess = { drawable ->

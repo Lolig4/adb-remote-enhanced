@@ -73,7 +73,6 @@ import com.jcapps.adbremote.model.Option
 import com.jcapps.adbremote.model.ServerState
 import com.jcapps.adbremote.model.ToolType
 import com.jcapps.adbremote.model.VirtualKey
-import com.jcapps.adbremote.prefs.AppPrefs
 import com.jcapps.adbremote.prefs.DevicesStore
 import com.jcapps.adbremote.services.AdbService
 import com.jcapps.adbremote.ui.apps.AppsActivity
@@ -81,7 +80,6 @@ import com.jcapps.adbremote.ui.files.FilesActivity
 import com.jcapps.adbremote.ui.intro.IntroActivity
 import com.jcapps.adbremote.ui.main.BackPressHandler
 import com.jcapps.adbremote.utils.AdbServiceLauncher
-import com.jcapps.adbremote.utils.AppConfigLoader
 import com.jcapps.adbremote.utils.ButtonManager
 import com.jcapps.adbremote.utils.ButtonPressOverlay
 import com.jcapps.adbremote.utils.ContinuousPressHandler
@@ -91,6 +89,7 @@ import com.jcapps.adbremote.utils.Logger
 import com.jcapps.adbremote.utils.NetworkState
 import com.jcapps.adbremote.utils.PlayStore
 import com.jcapps.adbremote.utils.SpacingItemDecoration
+import com.jcapps.adbremote.utils.UpdateChecker
 import com.jcapps.adbremote.utils.getConnectionMethod
 import com.jcapps.adbremote.utils.getIconPacks
 import com.jcapps.adbremote.utils.getIconShape
@@ -114,11 +113,12 @@ import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Timer
-import kotlin.concurrent.schedule
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Remote-control home screen: D-pad / keys / physical buttons, drawer with tools grid, SearchView
@@ -152,8 +152,6 @@ class MainActivity : BaseActivity() {
     // obf: f1502 (C1425 case 13) / m827
     val vibrator: HapticFeedback by lazy { HapticFeedback(this) }
 
-    // obf: f1503 (C1425 case 10) / m825
-    val configPrefs: AppPrefs by lazy { AppPrefs(prefs) }
 
     // obf: f1504 (C1425 case 3) / m817
     val appsAdapter: AppsAdapter by lazy {
@@ -211,7 +209,7 @@ class MainActivity : BaseActivity() {
     private val stateView: StateView by lazy { StateView(binding.includeViewState) }
 
     // obf: f1516 (C1425 case 11)
-    private val appConfigLoader: AppConfigLoader by lazy { AppConfigLoader(this, configPrefs) }
+    private val updateChecker: UpdateChecker by lazy { UpdateChecker(this) }
 
     // obf: f1517
     val backPressHandler: BackPressHandler = BackPressHandler(this)
@@ -224,6 +222,8 @@ class MainActivity : BaseActivity() {
 
     // obf: f1520 (C1425 case 8)
     private val favApps: FavApps by lazy { FavApps(prefs) }
+
+    private var searchJob: Job? = null
 
     // obf: f1521
     var connectionMethod: ConnectionMethod = ConnectionMethod.SOCKET
@@ -356,7 +356,7 @@ class MainActivity : BaseActivity() {
         }
         super.onCreate(savedInstanceState)
         // obf: inlined helper ("pref", "onProceed")
-        if (configPrefs.dataStore.contains("intro_completed")) {
+        if (prefs.contains("intro_completed")) {
             onProceed(savedInstanceState)
         } else {
             startActivity(Intent(this, IntroActivity::class.java))
@@ -728,10 +728,7 @@ class MainActivity : BaseActivity() {
             showNetworkWarning(binding.content.textNetworkWarning, state)
         }
         if (state == NetworkState.WIFI_CONNECTED || state == NetworkState.WIFI_AND_VPN_CONNECTED) {
-            val loader = appConfigLoader
-            if (loader.isCachedConfigLoaded && loader.job == null && !loader.isLoaded) {
-                loader.load()
-            }
+            updateChecker.onNetworkAvailable()
         }
     }
 
@@ -777,7 +774,6 @@ class MainActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
-        appConfigLoader.job?.cancel()
         buttonPressOverlay.release()
         super.onDestroy()
     }
@@ -801,12 +797,7 @@ class MainActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         adbServiceLauncher.registerReceiver()
-        val loader = appConfigLoader
-        val pendingUpdate = loader.pendingUpdate
-        if (!loader.isUpdateShown && pendingUpdate != null) {
-            loader.showUpdate(pendingUpdate)
-            loader.pendingUpdate = null
-        }
+        updateChecker.onResume()
         lifecycleScope.launch(Dispatchers.IO) {
             // obf: C2703
             val isConnected = mainViewModel.connectionState.value == ConnectionState.CONNECTED
@@ -817,7 +808,7 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    /** Called once the intro/ad passed: connect the current device (or ask for one) and load the config. */
+    /** Called once the intro/ad passed: connect the current device (or ask for one) and check for an update. */
     // obf: m815
     private fun startConnection() {
         if (mainViewModel.device.value == null) {
@@ -829,12 +820,14 @@ class MainActivity : BaseActivity() {
                 mainViewModel.connect(null)
             }
         }
-        appConfigLoader.start()
+        updateChecker.start()
     }
 
     // obf: m816 (suspend lambda C0553, Dispatchers.IO)
     fun searchApps(query: String?) {
-        lifecycleScope.launch(Dispatchers.IO) {
+        // only the newest query may be shown
+        searchJob?.cancel()
+        searchJob = lifecycleScope.launch(Dispatchers.IO) {
             val appsInSearch = prefs.getString("apps_in_search", null)
             var apps: List<App> = appViewModel.apps.value?.filter { app ->
                 when (appsInSearch) {
@@ -871,9 +864,11 @@ class MainActivity : BaseActivity() {
 
     // obf: m819 (TimerTask C0566 case 0, 180 ms)
     fun runDelayed(func: () -> Unit) {
-        Timer().schedule(180L) {
+        // lifecycle-bound: nothing may show a dialog once the activity is gone
+        lifecycleScope.launch {
             // obf: RunnableC0115 case 3
-            runOnUiThread { func() }
+            delay(180.milliseconds)
+            func()
         }
     }
 

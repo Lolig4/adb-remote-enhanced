@@ -19,13 +19,16 @@ class FileViewHolder(
     init {
         // obf: card onClick (lambda case 0)
         binding.root.setOnClickListener {
-            val file = adapter.differ.currentList[absoluteAdapterPosition]
+            // NO_POSITION while the row is being removed.
+            val file = adapter.differ.currentList.getOrNull(absoluteAdapterPosition)
+                ?: return@setOnClickListener
             adapter.listener.onFileClicked(file)
         }
         // obf: btnMenu onClick (lambda case 1)
         binding.btnMoreVert.setOnClickListener {
             val btnMenu = binding.btnMoreVert
-            val file = adapter.differ.currentList[absoluteAdapterPosition]
+            val file = adapter.differ.currentList.getOrNull(absoluteAdapterPosition)
+                ?: return@setOnClickListener
             adapter.listener.onFileMenuClicked(btnMenu, file)
         }
     }

@@ -28,7 +28,9 @@ class LogsAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
         init {
             // obf: ViewOnClickListenerC2376 case 1
-            binding.root.setOnClickListener { onItemClicked(getItem(bindingAdapterPosition).second) }
+            binding.root.setOnClickListener {
+                onItemClicked(currentList.getOrNull(bindingAdapterPosition)?.second ?: return@setOnClickListener)
+            }
         }
     }
 

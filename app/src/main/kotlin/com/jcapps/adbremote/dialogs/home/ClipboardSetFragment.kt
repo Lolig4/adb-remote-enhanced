@@ -155,8 +155,7 @@ class ClipboardSetFragment : BaseFragment<DialogClipboardSetBinding>() {
                     // obf: C1705
                     viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                         val isSuccess = runCatching {
-                            ApiClient.create(ipAddress).setClipboardText(text)
-                            true
+                            ApiClient.create(ipAddress).setClipboardText(text).status
                         }.getOrElse { false }
                         // obf: C3507
                         withContext(Dispatchers.Main) {
@@ -176,7 +175,7 @@ class ClipboardSetFragment : BaseFragment<DialogClipboardSetBinding>() {
                     setLoading(true)
                     // obf: C2405
                     viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                        val (isSuccess, message) = runCatching {
+                        val result = runCatching {
                             val contentResolver = requireContext().contentResolver
                             val mimeType = contentResolver.getType(imageUri!!) ?: "image/jpeg"
                             val bytes = (contentResolver.openInputStream(imageUri!!) ?: throw IllegalArgumentException())
@@ -186,16 +185,17 @@ class ClipboardSetFragment : BaseFragment<DialogClipboardSetBinding>() {
                             val part = MultipartBody.Part.createFormData("image", "image.$extension", body)
                             val response = ApiClient.create(ipAddress).setClipboardImage(part)
                             Pair(response.status, response.message)
-                        }.getOrElse { e ->
-                            val error = if (e is ConnectException || e is UnknownHostException) {
-                                getString(R.string.device_unreachable_try_again_reconnect)
-                            } else {
-                                e.toString()
-                            }
-                            Pair(false, error)
                         }
                         // obf: C0393
                         withContext(Dispatchers.Main) {
+                            val (isSuccess, message) = result.getOrElse { e ->
+                                val error = if (e is ConnectException || e is UnknownHostException) {
+                                    getString(R.string.device_unreachable_try_again_reconnect)
+                                } else {
+                                    e.toString()
+                                }
+                                Pair(false, error)
+                            }
                             setLoading(false)
                             val resultView = binding.textResult
                             resultView.visibility = View.VISIBLE

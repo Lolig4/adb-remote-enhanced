@@ -9,6 +9,7 @@ import com.jcapps.adbremote.model.ProcessStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,18 +31,21 @@ import java.util.concurrent.CancellationException
 class AdbBinary(context: Context) {
 
     // obf: f11378 / f11380 / f11384 — worker threads
-    private var thread1: Thread? = null
-    private var thread2: Thread? = null
+    @Volatile private var thread1: Thread? = null
+    @Volatile private var thread2: Thread? = null
     private var serverThread: Thread? = null
+
+    // bumped by stop(): a worker of an older start must neither keep its shell nor restart
+    @Volatile private var session = 0
 
     // obf: f11379 — absolute path to the bundled adb binary
     private val adbBinaryPath: String
 
     // obf: f11381 — IO coroutine scope for runCommands
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     // obf: f11382 — currently running shell stream, if any
-    private var currentStream: ProcessStream? = null
+    @Volatile private var currentStream: ProcessStream? = null
 
     // obf: f11383 — cacheDir path (TMPDIR)
     private val cacheDirPath: String
@@ -90,7 +94,9 @@ class AdbBinary(context: Context) {
     }
 
     // obf: m5725 — stop: close the current stream and interrupt all worker threads
+    @Synchronized
     fun stop() {
+        session++
         currentStream?.let { s ->
             try { s.stdIn.close() } catch (e: Exception) {}
             try { s.stdOut.close() } catch (e: Exception) {}
@@ -109,12 +115,19 @@ class AdbBinary(context: Context) {
         onSuccess: () -> Unit,
     ) {
         stop()
+        val ownSession = session
         // obf: RunnableC0506 case 0
         val thread = Thread {
             try {
                 val serverName = "." + ServerInstaller.SERVER_JAR
                 val stream = openServerShell()
-                currentStream = stream
+                synchronized(this) {
+                    if (ownSession != session) { // stopped meanwhile
+                        stream.release()
+                        return@Thread
+                    }
+                    currentStream = stream
+                }
                 // (original null-checks stdIn here)
                 stream.stdIn.let { stdIn ->
                     val command = "adb -s " + serial + " shell '" +
@@ -125,10 +138,10 @@ class AdbBinary(context: Context) {
                 var serverStarted = false
                 // stdout watcher: report "ADBServer started" once
                 thread1 = Thread {
-                    val reader = currentStream?.stdOut?.let { InputStreamReader(it, Charsets.UTF_8) }
+                    val reader = InputStreamReader(stream.stdOut, Charsets.UTF_8)
                     val buffer = CharArray(8192)
                     try {
-                        var count = reader?.read(buffer) ?: 0
+                        var count = reader.read(buffer)
                         while (count >= 0) {
                             val output = StringBuilder().append(buffer, 0, count)
                             if (!serverStarted && output.contains("ADBServer started", true)) {
@@ -137,27 +150,29 @@ class AdbBinary(context: Context) {
                                 onSuccess()
                                 break
                             }
-                            count = reader?.read(buffer) ?: 0
+                            count = reader.read(buffer)
                         }
                     } catch (e: Exception) {
                     }
                 }.also { it.start() }
                 // obf: RunnableC0506 case 1 — stderr watcher: restart when the server got killed
                 thread2 = Thread {
-                    val reader = currentStream?.stdError?.let { InputStreamReader(it, Charsets.UTF_8) }
+                    val reader = InputStreamReader(stream.stdError, Charsets.UTF_8)
                     val buffer = CharArray(8192)
                     try {
-                        var count = reader?.read(buffer) ?: 0
+                        var count = reader.read(buffer)
                         while (count >= 0) {
                             val output = StringBuilder().append(buffer, 0, count)
                             if (output.contains("Killed", true)) {
                                 connectionHistoryCallback("ADB server killed. restarting server ...")
+                                Thread.sleep(1000L) // no tight loop; stop() interrupts this
+                                if (ownSession != session) break
                                 stop()
                                 startServer(serial, serverAppClassNameWithEncryptedToken, connectionHistoryCallback, onSuccess)
                                 break
                             }
                             connectionHistoryCallback("ADB server interrupted. $output")
-                            count = reader?.read(buffer) ?: 0
+                            count = reader.read(buffer)
                         }
                     } catch (e: Exception) {
                     }
@@ -184,6 +199,13 @@ class AdbBinary(context: Context) {
             "while app_process $serverName $serverAppClassNameWithEncryptedToken --join \$\$; do " +
             "read P X <${ServerInstaller.DEVICE_SERVER_INFO}; " +
             "while [ -d /proc/\$P ]; do read -t 5 X; [ \$? = 1 ] && exit; done; done"
+    }
+
+    private fun ProcessStream.release() {
+        try { stdIn.close() } catch (e: Exception) {}
+        try { stdOut.close() } catch (e: Exception) {}
+        try { stdError.close() } catch (e: Exception) {}
+        process.destroy()
     }
 
     // obf: m5727 — open `adb -s <serial> shell`
@@ -235,42 +257,43 @@ class AdbBinary(context: Context) {
                     val keygen = openServerShell()
                     writeLine(keygen.stdIn, "adb keygen " + adbKeyFile.path)
                     keygen.stdIn.close()
-                    keygen.stdOut.close()
-                    keygen.stdError.close()
-                    keygen.process.destroy()
+                    keygen.process.waitFor() // destroy() right away could kill keygen before it ran
+                    keygen.release()
                 }
             }.await()
             val stream = openServerShell()
-            val stdIn = stream.stdIn
-            for (command in commands) {
-                when (command) {
-                    is AdbBinaryCommand.Expect -> {
-                        val reader = InputStreamReader(stream.stdOut, Charsets.UTF_8)
-                        val buffer = CharArray(8192)
-                        try {
-                            var count = reader.read(buffer)
-                            while (count >= 0) {
-                                val output = StringBuilder().append(buffer, 0, count)
-                                if (output.contains(command.output, true)) break
-                                count = reader.read(buffer)
+            // finally: also on cancel or error the process must not stay behind
+            val result = try {
+                val stdIn = stream.stdIn
+                for (command in commands) {
+                    when (command) {
+                        is AdbBinaryCommand.Expect -> {
+                            val reader = InputStreamReader(stream.stdOut, Charsets.UTF_8)
+                            val buffer = CharArray(8192)
+                            try {
+                                var count = reader.read(buffer)
+                                while (count >= 0) {
+                                    val output = StringBuilder().append(buffer, 0, count)
+                                    if (output.contains(command.output, true)) break
+                                    count = reader.read(buffer)
+                                }
+                            } catch (e: Exception) {
                             }
-                        } catch (e: Exception) {
                         }
+                        is AdbBinaryCommand.Command -> writeLine(stdIn, command.command)
                     }
-                    is AdbBinaryCommand.Command -> writeLine(stdIn, command.command)
                 }
+                stdIn.close()
+                // obf: C2348 / C0439
+                val output = async { readStream(stream.stdOut) }
+                val error = async { readStream(stream.stdError) }
+                // obf: C4002
+                withTimeoutOrNull(timeoutMillis) {
+                    CommandResult(CommandStatus.OK, 1, output.await(), error.await())
+                } ?: CommandResult(CommandStatus.TIMEOUT)
+            } finally {
+                stream.release()
             }
-            stdIn.close()
-            // obf: C2348 / C0439
-            val output = async { readStream(stream.stdOut) }
-            val error = async { readStream(stream.stdError) }
-            // obf: C4002
-            val result = withTimeoutOrNull(timeoutMillis) {
-                CommandResult(CommandStatus.OK, 1, output.await(), error.await())
-            } ?: CommandResult(CommandStatus.TIMEOUT)
-            stream.stdOut.close()
-            stream.stdError.close()
-            stream.process.destroy()
             // obf: C2685
             withContext(Dispatchers.Main) { callback(result) }
         } catch (e: Exception) {

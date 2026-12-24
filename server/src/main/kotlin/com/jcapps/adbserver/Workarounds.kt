@@ -15,6 +15,8 @@ internal object ActivityThreadHolder {
     @JvmField val activityThread: Any           // obf: f304
 
     init {
+        // deprecated for apps only: under app_process nobody else prepares the main looper
+        @Suppress("DEPRECATION")
         Looper.prepareMainLooper()
         val (cls, instance) = try {
             val cls = Class.forName("android.app.ActivityThread")

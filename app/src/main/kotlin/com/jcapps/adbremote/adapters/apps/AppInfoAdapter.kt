@@ -50,7 +50,8 @@ class AppInfoAdapter(
         init {
             // obf: ViewOnClickListenerC2376 case 2
             binding.root.setOnClickListener {
-                val info = differ.currentList[absoluteAdapterPosition]
+                val info = differ.currentList.getOrNull(absoluteAdapterPosition)
+                    ?: return@setOnClickListener
                 onItemClicked(info)
             }
         }

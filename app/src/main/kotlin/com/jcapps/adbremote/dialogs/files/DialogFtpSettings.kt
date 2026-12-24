@@ -32,6 +32,7 @@ import com.jcapps.adbremote.utils.openGuide
 import com.jcapps.adbremote.utils.serverState
 import com.jcapps.adbremote.utils.toFtpConfig
 import com.jcapps.adbremote.utils.updateServerState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -127,13 +128,13 @@ class DialogFtpSettings : BaseBottomSheet<DialogFtpSettingsBinding>() {
                 ServerState.STARTING -> {
                     setServerState(ServerState.NOT_STARTED)
                     // obf: RunnableC0222 case 0
-                    binding.layoutFtpServer.postDelayed({ startServer() }, 200L)
+                    binding.layoutFtpServer.postDelayed({ if (this@DialogFtpSettings.view != null) startServer() }, 200L)
                 }
                 ServerState.RUNNING -> stopServer()
                 ServerState.STOPPING -> {
                     setServerState(ServerState.RUNNING)
                     // obf: RunnableC0222 case 1
-                    binding.layoutFtpServer.postDelayed({ stopServer() }, 200L)
+                    binding.layoutFtpServer.postDelayed({ if (this@DialogFtpSettings.view != null) stopServer() }, 200L)
                 }
             }
         }
@@ -297,7 +298,7 @@ class DialogFtpSettings : BaseBottomSheet<DialogFtpSettingsBinding>() {
     // obf: m5206
     private fun setInputsEnabled(enabled: Boolean) {
         binding.switchAnonymousLogin.isEnabled = enabled
-        setCredentialsEnabled(enabled)
+        setCredentialsEnabled(enabled && !ftpSettings.anonymousLogin)
         binding.inputLayoutPortFtp.isEnabled = enabled
         binding.inputLayoutRootFolder.isEnabled = enabled
         binding.inputLayoutRootFolderPath.isEnabled = enabled
@@ -318,7 +319,12 @@ class DialogFtpSettings : BaseBottomSheet<DialogFtpSettingsBinding>() {
                 val response = apiService.stopFtp()
                 updateServerState(if (response.status) ServerState.NOT_STARTED else ServerState.RUNNING)
                 SimpleResult(status = response.status, message = if (response.status) response.data else response.message ?: response.data)
-            }.getOrElse { SimpleResult(status = false, message = it.message) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                // else the global state stays STOPPING for good
+                updateServerState(ServerState.RUNNING)
+                SimpleResult(status = false, message = it.message)
+            }
             // obf: C2377
             withContext(Dispatchers.Main) { showResultError(result) }
         }
@@ -384,7 +390,11 @@ class DialogFtpSettings : BaseBottomSheet<DialogFtpSettingsBinding>() {
                 val response = apiService.startFtp(config)
                 updateServerState(if (response.status) ServerState.RUNNING else ServerState.NOT_STARTED)
                 SimpleResult(status = response.status, message = if (response.status) response.data else response.message ?: response.data)
-            }.getOrElse { SimpleResult(status = false, message = it.message) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                updateServerState(ServerState.NOT_STARTED)
+                SimpleResult(status = false, message = it.message)
+            }
             // obf: C3794
             withContext(Dispatchers.Main) { showResultError(result) }
         }

@@ -16,7 +16,7 @@ fun wrapLocale(context: Context?): Context? {
     if (context == null || Build.VERSION.SDK_INT >= 33) {
         return context
     }
-    val locale = Locale(resolveLanguage(context))
+    val locale = Locale.forLanguageTag(resolveLanguage(context))
     Locale.setDefault(locale)
     val configuration = Configuration(context.resources.configuration)
     configuration.setLocale(locale)

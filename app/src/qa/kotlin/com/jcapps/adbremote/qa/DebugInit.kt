@@ -16,7 +16,10 @@ class DebugInit : ContentProvider() {
         crashFile = File(app.getExternalFilesDir(null), "qa_crash.txt")
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
-            runCatching { crashFile?.writeText("thread=${thread.name}\n" + android.util.Log.getStackTraceString(e)) }
+            try {
+                crashFile?.writeText("thread=${thread.name}\n" + android.util.Log.getStackTraceString(e))
+            } catch (_: Exception) {
+            }
             previous?.uncaughtException(thread, e)
         }
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -44,22 +45,37 @@ abstract class FileTransfer(
             processedBytesList[currentIndex] = value
         }
 
+    /** Runs [block] unless a transfer is active; waits for a cancelled one to finish first. */
+    protected fun launchTransfer(block: suspend CoroutineScope.() -> Unit) {
+        val previous = job
+        if (previous?.isActive == true) return
+        job = scope.launch {
+            // A cancelled job may still be blocked in stream I/O on the same file and counters.
+            previous?.join()
+            block()
+        }
+    }
+
     /** Stops (pauses) the transfer. */
     // obf: m6633
     fun cancel() {
         job?.cancel()
-        job = null
     }
 
     // obf: m6635
     fun onFileCompleted(id: Int, size: Long) {
-        listener.onFileProgress(id, 100, formatFileSize(size))
+        postToMain { listener.onFileProgress(id, 100, formatFileSize(size)) }
+    }
+
+    // The listener updates list adapters, so it is only called on the main thread (posted, in order).
+    private fun postToMain(block: () -> Unit) {
+        scope.launch(Dispatchers.Main) { block() }
     }
 
     /** Marks item [id] as paused/failed; [pause] also offers to resume the whole transfer. */
     // obf: m6636
     suspend fun onFileError(pause: Boolean, id: Int, e: Exception) {
-        listener.onFileError(id, e)
+        postToMain { listener.onFileError(id, e) }
         if (pause) {
             // obf: C0561
             withContext(Dispatchers.Main) { listener.onTransferPaused() }
@@ -68,7 +84,7 @@ abstract class FileTransfer(
 
     // obf: m6637
     suspend fun updateTotalProgress(completed: Boolean) {
-        val percent = if (completed) 100 else ((processedBytesList.sum() * 100.0) / totalSize).toInt()
+        val percent = if (completed) 100 else percentOf(processedBytesList.sum(), totalSize, empty = 0)
         // obf: C1482
         withContext(Dispatchers.Main) { listener.onTotalProgress(percent, completed) }
     }
@@ -76,8 +92,12 @@ abstract class FileTransfer(
     // obf: m6638
     suspend fun updateFileProgress(id: Int, size: Long) {
         val processedSize = formatFileSize(processedBytes)
-        val percent = if (size == 0L) 100 else ((processedBytes * 100.0) / size).toInt()
-        listener.onFileProgress(id, percent, processedSize)
+        val percent = percentOf(processedBytes, size, empty = 100)
+        postToMain { listener.onFileProgress(id, percent, processedSize) }
         updateTotalProgress(false)
     }
+
+    // Reported sizes can be 0 or too small (some document providers), so guard and clamp.
+    private fun percentOf(done: Long, size: Long, empty: Int): Int =
+        if (size <= 0L) empty else ((done * 100.0) / size).toInt().coerceIn(0, 100)
 }

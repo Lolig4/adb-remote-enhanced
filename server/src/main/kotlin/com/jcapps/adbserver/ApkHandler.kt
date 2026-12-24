@@ -79,7 +79,7 @@ class ApkHandler(param: Param, private val context: Context, private val mode: M
                     }
                 }
                 result.sortByDescending { it.modified }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // uncaught on a worker it would end the server
                 println(e.stackTraceToString())
             }
             onServerThread { response.sendSuccess(result) }
@@ -128,7 +128,7 @@ class ApkHandler(param: Param, private val context: Context, private val mode: M
         val appInfo = info.applicationInfo ?: return null
         appInfo.sourceDir = apkPath
         appInfo.publicSourceDir = apkPath
-        val packageName = info.packageName ?: appInfo.packageName ?: return null
+        val packageName = info.packageName
         val label = try {
             appInfo.loadLabel(pm).toString()
         } catch (e: Exception) {
@@ -164,7 +164,7 @@ class ApkHandler(param: Param, private val context: Context, private val mode: M
         WORKER.execute {
             val png = try {
                 withBaseApk(file) { apkPath -> loadIconPng(apkPath) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // also OutOfMemoryError from a huge icon
                 null
             }
             onServerThread {
@@ -364,7 +364,7 @@ class ApkHandler(param: Param, private val context: Context, private val mode: M
         WORKER.execute {
             val error: String? = try {
                 synchronized(INSTALL_LOCK) { performInstall(installRequest) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 println(e.stackTraceToString())
                 e.toString()
             }

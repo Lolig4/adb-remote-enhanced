@@ -71,7 +71,7 @@ class KeyInputEditText(context: Context, attrs: AttributeSet) : TextInputEditTex
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         if (selStart != selEnd) {
-            setSelection(cursorPosition)
+            setSelection(cursorPosition.coerceIn(0, text?.length ?: 0))
             onTextSelected?.invoke()
         } else {
             if (!textChanged) {

@@ -1,6 +1,7 @@
 package com.jcapps.adbremote.ui.files
 
 import com.jcapps.adbremote.BuildConfig
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -42,7 +43,6 @@ import com.jcapps.adbremote.model.NavDirectory
 import com.jcapps.adbremote.model.Option
 import com.jcapps.adbremote.model.SelectedFile
 import com.jcapps.adbremote.model.ServerState
-import com.jcapps.adbremote.model.SimpleResult
 import com.jcapps.adbremote.model.SupportedApp
 import com.jcapps.adbremote.model.TransferType
 import com.jcapps.adbremote.prefs.JsonPrefs
@@ -287,14 +287,15 @@ class FilesActivity : BaseActivity() {
                 val config = settings.toFtpConfig(ip)
                 // obf: C1642
                 loadJob = lifecycleScope.launch(Dispatchers.IO) {
-                    val result = runCatching {
+                    // obf: C2053 (result handling removed by R8)
+                    try {
                         updateServerState(ServerState.STARTING)
                         val response = api.startFtp(config)
                         updateServerState(if (response.status) ServerState.RUNNING else ServerState.NOT_STARTED)
-                        SimpleResult(status = response.status, message = if (response.status) response.data else response.message ?: response.data)
-                    }.getOrElse { SimpleResult(status = false, message = it.message) }
-                    // obf: C2053 (body removed by R8)
-                    withContext(Dispatchers.Main) { result }
+                    } catch (e: Exception) {
+                        // else the screen stays in "loading" for good
+                        updateServerState(ServerState.NOT_STARTED)
+                    }
                 }
             }
         } else {
@@ -360,9 +361,10 @@ class FilesActivity : BaseActivity() {
 
     /** obf: C0219 */
     private fun createFile(name: String, option: Option) {
+        val directory = currentDirectory.path
         lifecycleScope.launch(Dispatchers.IO) {
             val ftpFile = runCatching {
-                val path = currentDirectory.path?.let { (it as FtpPath).resolve(name) }
+                val path = directory?.let { (it as FtpPath).resolve(name) }
                     ?: throw IllegalStateException("Path is null.")
                 val existing = runCatching { FtpClientHelper.getFile(path, true) }.getOrNull()
                 if (option.key == "create_file") {
@@ -383,7 +385,7 @@ class FilesActivity : BaseActivity() {
                 return@launch
             }
             // obf: C0065
-            withContext(Dispatchers.Main) { addFile(ftpFile) }
+            withContext(Dispatchers.Main) { if (currentDirectory.path == directory) addFile(ftpFile) }
         }
     }
 
@@ -459,11 +461,12 @@ class FilesActivity : BaseActivity() {
      */
     // obf: m880 (body = C2851, result C1984)
     fun updateFiles(transform: ((MutableList<FTPFile>) -> List<FTPFile>?)?) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val currentFiles = fileAdapter.differ.currentList.toMutableList()
-            val files = transform?.invoke(currentFiles) ?: currentFiles
-            val sorted = fileSortingMenu.sort(files)
-            withContext(Dispatchers.Main) { showFiles(sorted) }
+        val currentFiles = fileAdapter.differ.currentList.toMutableList()
+        lifecycleScope.launch {
+            val sorted = withContext(Dispatchers.IO) {
+                fileSortingMenu.sort(transform?.invoke(currentFiles) ?: currentFiles)
+            }
+            showFiles(sorted)
         }
     }
 
@@ -476,30 +479,32 @@ class FilesActivity : BaseActivity() {
 
     // obf: m882 — (re)load the current directory listing if connected
     fun refresh() {
-        if (!loading && currentDirectory.path != null && serverState.value == ServerState.RUNNING) {
+        val path = currentDirectory.path
+        if (!loading && path != null && serverState.value == ServerState.RUNNING) {
             loading = true
+            binding.swipeRefresh.isRefreshing = true
             // obf: C1377
-            loadJob = lifecycleScope.launch(Dispatchers.IO) {
+            loadJob = lifecycleScope.launch {
                 // obf: C1775
-                withContext(Dispatchers.Main) { binding.swipeRefresh.isRefreshing = true }
-                val files = runCatching {
-                    fileSortingMenu.sort(FtpClientHelper.listDirectory(currentDirectory.path!!))
-                }.getOrElse {
-                    // obf: C2055
-                    withContext(Dispatchers.Main) { showError(it) }
-                    null
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { fileSortingMenu.sort(FtpClientHelper.listDirectory(path)) }
                 }
                 loading = false
+                // the user navigated meanwhile (refresh() was a no-op then): never show the old listing
+                if (path != currentDirectory.path) {
+                    refresh()
+                    return@launch
+                }
+                // obf: C2055
+                val files = result.onFailure { showError(it) }.getOrNull()
                 if (files != null) {
                     // RECON-UNSURE: the decompile shows both `z8.f2570` alone and
                     //  `z8.f2570 && z8.f2572`; the shared inlined helper checks both.
                     requestAppReviewIfRecommended(this@FilesActivity)
                 }
                 // obf: C2112
-                withContext(Dispatchers.Main) {
-                    binding.swipeRefresh.isRefreshing = false
-                    showFiles(files)
-                }
+                binding.swipeRefresh.isRefreshing = false
+                showFiles(files)
             }
             return
         }
@@ -632,7 +637,11 @@ class FilesActivity : BaseActivity() {
         if (decodeMode != null) {
             intent = intent.putExtra("decode_mode", decodeMode.value.toByte())
         }
-        startActivity(intent.putExtra("com.jcapps.adbremote.extra.PATH_URI", path.toUri().toString()))
+        try {
+            startActivity(intent.putExtra("com.jcapps.adbremote.extra.PATH_URI", path.toUri().toString()))
+        } catch (e: ActivityNotFoundException) {
+            showSnackbar(R.string.file_type_not_supported)
+        }
     }
 
     /**
@@ -721,8 +730,9 @@ class FilesActivity : BaseActivity() {
         infoBinding.inputFileParentFolder.setText(parentFolder)
         infoBinding.inputArrowDropDown.setText(ftpFile.mimeType)
         infoBinding.inputFileSize.setText(formatFileSize(ftpFile.size))
+        // servers may send listings without a parsable date
         infoBinding.inputFileModified.setText(
-            SimpleDateFormat("MMM d, yyyy h:mm:ss a", Locale.getDefault()).format(ftpFile.timestamp.time),
+            ftpFile.timestamp?.let { SimpleDateFormat("MMM d, yyyy h:mm:ss a", Locale.getDefault()).format(it.time) }.orEmpty(),
         )
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.properties)
@@ -761,13 +771,14 @@ class FilesActivity : BaseActivity() {
 
     /** obf: C2967 */
     private fun rename(sourceFile: FTPFile, inputText: String) {
+        val directory = currentDirectory
         lifecycleScope.launch(Dispatchers.IO) {
             val newFile = runCatching {
-                val source = currentDirectory.resolve(sourceFile.name)
+                val source = directory.resolve(sourceFile.name)
                 if (source == null) {
                     null
                 } else {
-                    val target = currentDirectory.resolve(inputText)
+                    val target = directory.resolve(inputText)
                     if (target == null) {
                         null
                     } else {
@@ -782,7 +793,9 @@ class FilesActivity : BaseActivity() {
             }
             if (newFile != null) {
                 // obf: C0672
-                withContext(Dispatchers.Main) { replaceFile(sourceFile, newFile) }
+                withContext(Dispatchers.Main) {
+                    if (currentDirectory.path == directory.path) replaceFile(sourceFile, newFile)
+                }
             }
         }
     }

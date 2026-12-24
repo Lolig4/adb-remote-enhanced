@@ -25,6 +25,7 @@ class ServerService : Service() {
             val stateIntent = Intent(AdbService.ACTION_ADB_SERVICE)
             stateIntent.putExtra(AdbService.EXTRA_STATE, AdbService.STATE_DISCONNECTED)
             LocalBroadcastManager.getInstance(this).sendBroadcast(stateIntent)
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }

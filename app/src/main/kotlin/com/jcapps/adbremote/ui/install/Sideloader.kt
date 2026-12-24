@@ -98,7 +98,6 @@ class Sideloader(private val activity: InstallActivity) {
                             val files: List<Pair<String, File>> = when (source) {
                                 is ApkSource.PhoneApp -> source.files.map { it.name to it }
                                 is ApkSource.PhoneFile -> listOf(sanitize(source.file.name) to source.file)
-                                else -> emptyList()
                             }
                             val session = UUID.randomUUID().toString().take(12)
                             val total = files.sumOf { it.second.length() }.coerceAtLeast(1)

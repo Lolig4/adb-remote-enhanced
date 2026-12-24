@@ -203,7 +203,8 @@ class DialogConnect : BaseBottomSheet<DialogConnectBinding>() {
     private fun reconnectOverTcpip(ipAddress: String, port: Int) {
         // obf: C0897 case 0
         showStatus(R.string.tcp_ip_mode_changed_reconnecting)
-        killAdbServer {
+        // kept in job: the callback must not run once the sheet's view is gone
+        job = killAdbServer {
             // obf: C0897 case 1
             val knownHosts = File(adbBinary.filesDirPath, ".android" + File.separator + "adb_known_hosts.pb")
             if (knownHosts.exists()) {
@@ -265,7 +266,8 @@ class DialogConnect : BaseBottomSheet<DialogConnectBinding>() {
                     } else if (isSafe()) {
                         // RECON-UNSURE: for a null device jadx only shows the `!isRemoving` part of
                         //  the isSafe() check (duplicated block); the full check is used for both.
-                        job = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                        // on Main: the retry touches the fragment (status, view lifecycle)
+                        job = viewLifecycleOwner.lifecycleScope.launch {
                             // obf: C0774
                             delay(1000L)
                             waitForDevice(attempt + 1, callback)
@@ -299,9 +301,10 @@ class DialogConnect : BaseBottomSheet<DialogConnectBinding>() {
         isDeviceReady = true
         val device = AdbDevice(model ?: getString(R.string.unknown_model), deviceState.serial, ipAddress, port, true)
         binding.btnConnect.isEnabled = true
+        val preferences = PreferenceManager.getDefaultSharedPreferences(requireContext())
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             // obf: C0125
-            val devicesStore = DevicesStore(PreferenceManager.getDefaultSharedPreferences(requireContext()))
+            val devicesStore = DevicesStore(preferences)
             val devices = devicesStore.getDevices().toMutableList()
             for (it in devices) {
                 it.unsetDefault()
@@ -376,11 +379,11 @@ class DialogConnect : BaseBottomSheet<DialogConnectBinding>() {
             CommandStatus.OK -> if (output != null && output.contains("failed to authenticate to", true)) {
                 getString(R.string.allow_usb_debugging_target_device_2)
             } else if (error == null || error.isBlank() || error.contains("daemon not running", true)) {
-                if (output == null || output.isBlank()) "" else output.trim().toString()
+                if (output == null || output.isBlank()) "" else output.trim()
             } else {
-                error.trim().toString()
+                error.trim()
             }
-            CommandStatus.ERROR -> error?.trim()?.toString() ?: output?.trim()?.toString() ?: getString(R.string.unexpected_error_occurred)
+            CommandStatus.ERROR -> error?.trim() ?: output?.trim() ?: getString(R.string.unexpected_error_occurred)
             CommandStatus.TIMEOUT -> {
                 timeoutCount++
                 getString(if (timeoutCount >= 5) R.string.connection_timed_out_ensure_ip else R.string.connection_timed_out_try_again)

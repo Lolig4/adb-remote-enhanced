@@ -15,8 +15,8 @@ object Constants {
     /** Default token of the on-device ADB server ("use_default_adb_server_token"). */
     const val DEFAULT_ADB_SERVER_TOKEN = "d6188332-6ef0-4ea1-bab1-b139110d54f6"
 
-    /** Remote app configuration, relative to [website]. */
-    const val APP_CONFIG_PATH = "api/app_v6.json"
+    /** Latest release of this app, see UpdateChecker. */
+    const val LATEST_RELEASE_URL = "https://api.github.com/repos/Lolig4/adb-remote-enhanced/releases/latest"
 
     // ---- guide pages (relative to [website]) ----
     const val GUIDE_HOW_TO_CONNECT = "guide/how-to-connect"

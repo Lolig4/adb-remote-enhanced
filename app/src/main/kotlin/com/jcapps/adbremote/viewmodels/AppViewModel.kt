@@ -43,10 +43,9 @@ class AppViewModel : ViewModel() {
     val apps = MutableStateFlow<List<App>?>(null)
 
     // obf: f3442
-    private val _appDetails = MutableStateFlow<AppDetails?>(null)
-
-    // obf: f3441
-    val appDetails: StateFlow<AppDetails?> = _appDetails.asStateFlow()
+    val appDetails: StateFlow<AppDetails?>
+        // obf: f3441
+        field = MutableStateFlow<AppDetails?>(null)
 
     // obf: f3437
     val _performance = MutableStateFlow<Performance?>(null)
@@ -67,6 +66,10 @@ class AppViewModel : ViewModel() {
 
     // obf: f3436 — api = C2247 case 0 (`getApi()`)
     val apiCommandExecutor = ApiCommandExecutor { getApi() }
+
+    override fun onCleared() {
+        apiCommandExecutor.job?.cancel()
+    }
 
     // obf: m1964
     private fun getUnreachableMessage(context: Context): String {
@@ -128,6 +131,8 @@ class AppViewModel : ViewModel() {
             if (performance != null) {
                 state.value = State.SUCCESS
                 _performance.value = performance
+            } else if (showLoading) {
+                state.value = State.DISCONNECTED // otherwise the spinner stays
             }
         }
     }
@@ -203,7 +208,7 @@ class AppViewModel : ViewModel() {
             val details = runCatching { getApi().getAppInfo(packageName).data }.getOrNull()
             state.value = if (details == null) State.DISCONNECTED else State.SUCCESS
             if (details != null) {
-                _appDetails.value = details
+                appDetails.value = details
             }
         }
     }

@@ -2,6 +2,7 @@ package com.jcapps.adbremote.provider.ftp
 
 import android.os.Parcel
 import android.os.Parcelable
+import com.jcapps.adbremote.compat.readParcelable
 import com.jcapps.adbremote.provider.common.AbstractFileAttributes
 import java8.nio.file.attribute.FileTime
 import org.threeten.bp.Instant
@@ -66,7 +67,7 @@ class FtpFileAttributes(
                     source.readFileTime()!!,
                     FtpFileType.valueOf(source.readString()!!),
                     source.readLong(),
-                    source.readParcelable(FtpFileAttributes::class.java.classLoader)!!,
+                    source.readParcelable<Parcelable>()!!,
                 )
             override fun newArray(size: Int): Array<FtpFileAttributes?> = arrayOfNulls(size)
         }
@@ -75,5 +76,7 @@ class FtpFileAttributes(
 
 // obf: AbstractC1557.m3556 — RECON-UNSURE: the original retrofile build used java.time (desugared)
 // Instants; retrofile 1.1.1 on the classpath uses org.threeten.bp.Instant.
+// The typed replacement needs API 33.
+@Suppress("DEPRECATION")
 private fun Parcel.readFileTime(): FileTime? =
     (readSerializable() as Instant?)?.let { FileTime.from(it) }

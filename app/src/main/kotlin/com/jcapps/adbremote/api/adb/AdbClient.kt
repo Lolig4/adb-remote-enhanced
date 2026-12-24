@@ -48,7 +48,12 @@ class AdbClient(
     // obf: f3067 — consumer-control report template; was C0450.m2180(C0104.m788()).string(UTF_8)
     private val consumerReportTemplate: String? = NativeConfig.hidReportConsumer
 
+    // a connect still running on the worker thread must not outlive close()
+    @Volatile
+    private var closed = false
+
     override fun close() {
+        closed = true
         try {
             mouse.close()
             keyboard.close()
@@ -81,6 +86,10 @@ class AdbClient(
                 }
             }
             // obf: C0656.m2450("ADB connection successful.") — debug tree logger (no-op)
+            if (closed) {
+                adbSocket.close()
+                return AuthResult.FAILURE
+            }
             val localId = Random.nextInt()
             stream.localId = localId
             adbSocket.writeMessage(

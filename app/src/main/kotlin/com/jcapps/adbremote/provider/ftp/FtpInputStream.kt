@@ -17,16 +17,27 @@ class FtpInputStream(
 ) : InputStream() {
     // obf: C2686
 
+    private var isClosed = false
+
     override fun available(): Int = inputStream.available()
 
     override fun close() {
+        // Releasing twice would pool the same client twice.
+        if (isClosed) return
+        isClosed = true
+        var isReusable = false
         try {
             // obf: m5101
             inputStream.close()
-            if (!client.completePendingCommand()) {
+            isReusable = client.completePendingCommand()
+            if (!isReusable) {
                 client.createNegativeReplyCodeException().printStackTrace()
             }
         } finally {
+            // After an aborted transfer further replies may be queued; don't pool such a client.
+            if (!isReusable) {
+                runCatching { client.disconnect() }.onFailure { it.printStackTrace() }
+            }
             FtpClientHelper.releaseClient(authority, client)
         }
     }

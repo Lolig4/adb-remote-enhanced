@@ -68,17 +68,18 @@ class DevicesAdapter(
         init {
             binding.root.setOnClickListener {
                 val position = absoluteAdapterPosition
-                onSelected(position, differ.currentList[position])
+                val device = differ.currentList.getOrNull(position) ?: return@setOnClickListener
+                onSelected(position, device)
             }
             binding.btnMore.setOnClickListener {
                 val position = absoluteAdapterPosition
-                val device = differ.currentList[position]
+                val device = differ.currentList.getOrNull(position) ?: return@setOnClickListener
                 val popupMenu = PopupMenu(binding.btnMore.context, binding.btnMore)
                 popupMenu.menuInflater.inflate(R.menu.device_item, popupMenu.menu)
                 popupMenu.setOnMenuItemClickListener { menuItem ->
                     when (menuItem.itemId) {
-                        R.id.action_edit -> onEdit(position, device!!)
-                        R.id.action_delete -> onDelete(position, device!!)
+                        R.id.action_edit -> onEdit(position, device)
+                        R.id.action_delete -> onDelete(position, device)
                     }
                     true // RECON-UNSURE: listener return value was optimized away (void in dex)
                 }

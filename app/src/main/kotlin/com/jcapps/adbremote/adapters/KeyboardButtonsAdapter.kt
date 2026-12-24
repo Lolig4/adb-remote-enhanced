@@ -84,7 +84,6 @@ class KeyboardButtonsAdapter(
                 holder.btn.setText((buttons[position] as DialogKeyboard.Button.Text).text)
             }
             is IconADBViewHolder -> {
-                buttons[position] as DialogKeyboard.Button.IconADB
                 holder.btn.isEnabled = true
                 holder.btn.setIconResource(R.drawable.ic_dpad_center)
             }

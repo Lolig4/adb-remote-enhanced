@@ -4,9 +4,11 @@ import com.jcapps.adbremote.model.ShellResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Thrown into [ShellResult.e] when [Shell.exec] timed out. RECON-UNSURE name. */
 // obf: C1864 (no-arg ctor variant of the merged exception class)
@@ -21,9 +23,21 @@ object Shell {
         return withTimeoutOrNull(timeoutMillis) {
             try {
                 val process = ProcessBuilder("sh", "-c", command).start()
-                val output = process.inputStream.bufferedReader().use { it.readText() }
-                val error = process.errorStream.bufferedReader().use { it.readText() }
-                ShellResult(process.waitFor(), output, error)
+                // Pipe reads ignore cancellation: destroying the process is what ends them on timeout.
+                val result = async(Dispatchers.IO) {
+                    runCatching {
+                        val output = process.inputStream.bufferedReader().use { it.readText() }
+                        val error = process.errorStream.bufferedReader().use { it.readText() }
+                        ShellResult(process.waitFor(), output, error)
+                    }
+                }
+                try {
+                    result.await().getOrThrow()
+                } finally {
+                    process.destroy()
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ShellResult(-1, e = e)
             }

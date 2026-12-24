@@ -27,6 +27,7 @@ val iconPackIntents: List<Intent> = listOf(
 )
 
 // obf: f13074
+@Volatile
 var currentIconPack: IconPackResources? = null
 
 /**

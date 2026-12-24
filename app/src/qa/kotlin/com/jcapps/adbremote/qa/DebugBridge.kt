@@ -84,7 +84,7 @@ class DebugBridge : BroadcastReceiver() {
                     dialogRoot.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK))
                     "back (window ${dialogRoot.javaClass.simpleName})"
                 } else {
-                    (act as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed() ?: act.onBackPressed()
+                    (act as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed() ?: @Suppress("DEPRECATION") act.onBackPressed()
                     "back (activity ${act.javaClass.simpleName})"
                 }
             }

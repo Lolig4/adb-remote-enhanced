@@ -32,26 +32,32 @@ abstract class BaseHandler(val param: Param) : HttpServerRequestCallback {
         }
         println("\n" + request.method + ": " + path + '\n')
         val token = request.headers.get("token")
-        if (token != null && SharedServer.isAllowed(token)) {
-            if (slow) {
-                // Rebuild: off the server thread, so one phone's slow request does not hold up the
-                // others; one worker per phone keeps the order of its own requests
-                WORKERS.getOrPut(token) { Executors.newSingleThreadExecutor(DaemonThreads) }.execute {
-                    try {
-                        handle(request, response)
-                    } catch (e: Exception) {
-                        response.sendError(e.toString())
-                    }
-                }
-            } else {
-                handle(request, response)
-            }
-        } else {
+        if (token == null || !SharedServer.isAllowed(token)) {
             response.sendError("Invalid token.")
+        } else if (slow) {
+            // Rebuild: off the server thread, so one phone's slow request does not hold up the
+            // others; one worker per phone keeps the order of its own requests
+            WORKERS.getOrPut(token) { Executors.newSingleThreadExecutor(DaemonThreads) }
+                .execute { handleSafely(request, response) }
+        } else {
+            handleSafely(request, response)
         }
     }
 
-    /** Runs shell commands or other slow work: handled off the server thread. */
+    // Anything uncaught, on a worker or on AsyncServer's thread, would end the server for all phones.
+    private fun handleSafely(request: AsyncHttpServerRequest, response: AsyncHttpServerResponse) {
+        try {
+            handle(request, response)
+        } catch (e: Throwable) {
+            println(e.stackTraceToString())
+            response.sendError(e.toString())
+        }
+    }
+
+    /**
+     * Runs shell commands or other slow work: handled off the server thread. Not for handlers of
+     * multipart bodies, which must set their callbacks on the server thread before the body arrives.
+     */
     protected open val slow: Boolean get() = false
 
     // obf: mo143

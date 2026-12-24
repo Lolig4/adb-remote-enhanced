@@ -21,12 +21,14 @@ class AppInfoViewHolder(
     // m4692 = getAbsoluteAdapterPosition() (same body as the deprecated getAdapterPosition())
     init {
         binding.btnFavoriteOutline.setOnClickListener {
-            val app = adapter.differ.currentList[absoluteAdapterPosition]
+            val app = adapter.differ.currentList.getOrNull(absoluteAdapterPosition)
+                ?: return@setOnClickListener
             val isFav = adapter.favApps.contains(app.packageName)
             adapter.onFavClicked?.invoke(!isFav, app, absoluteAdapterPosition)
         }
         binding.root.setOnClickListener {
-            val app = adapter.differ.currentList[absoluteAdapterPosition]
+            val app = adapter.differ.currentList.getOrNull(absoluteAdapterPosition)
+                ?: return@setOnClickListener
             adapter.onClicked(
                 listOf(
                     Pair(binding.title, "title_" + app.packageName),

@@ -87,17 +87,24 @@ class ProgressFilesAdapter(context: Context) : RecyclerView.Adapter<ProgressFile
     }
 
     override fun onBindViewHolder(holder: ProgressFileViewHolder, position: Int, payloads: MutableList<Any>) {
-        when (val payload = payloads.lastOrNull()) {
-            is Progress -> {
-                holder.setProgress(payload.percent, payload.processedSize)
-                holder.setState(payload.state)
-                holder.setError(null)
+        if (payloads.isEmpty()) {
+            onBindViewHolder(holder, position)
+            return
+        }
+        // Several updates can be merged into one bind; apply them all, oldest first.
+        for (payload in payloads) {
+            when (payload) {
+                is Progress -> {
+                    holder.setProgress(payload.percent, payload.processedSize)
+                    holder.setState(payload.state)
+                    holder.setError(null)
+                }
+                is Error -> {
+                    holder.setError(payload.errorMessage)
+                    holder.setState(payload.state)
+                }
+                else -> onBindViewHolder(holder, position)
             }
-            is Error -> {
-                holder.setError(payload.errorMessage)
-                holder.setState(payload.state)
-            }
-            else -> onBindViewHolder(holder, position)
         }
     }
 }

@@ -36,9 +36,10 @@ import com.jcapps.adbremote.utils.formatFileSize
 import com.jcapps.adbremote.utils.killAdbServer
 import com.jcapps.adbremote.utils.showMarkdownDialog
 import java.io.File
-import java.util.Timer
 import java.util.UUID
-import kotlin.concurrent.schedule
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class SettingsActivity : BaseActivity() {
     // obf: C1468
@@ -68,10 +69,11 @@ class SettingsActivity : BaseActivity() {
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.preferences, rootKey)
             val clearCache = findPreference<Preference>("clear_cache") ?: return
-            val cacheSize = getCacheSize()
-            clearCache.summary = cacheSize
+            clearCache.summary = getCacheSize()
             // obf: C1536 case 0
             clearCache.onPreferenceClickListener = Preference.OnPreferenceClickListener {
+                // measured per click, else a second clear reports the old size
+                val cacheSize = getCacheSize()
                 MaterialAlertDialogBuilder(requireContext())
                     .setTitle(getString(R.string.clear_cache_2, cacheSize))
                     .setMessage(R.string.all_app_cache_such_app)
@@ -100,7 +102,7 @@ class SettingsActivity : BaseActivity() {
                     // obf: DialogInterfaceOnClickListenerC2999 case 0
                     .setPositiveButton(R.string.reset) { _, _ ->
                         // obf: C2247 case 5
-                        killAdbServer { resetAdbConfiguration() }
+                        killAdbServer { if (isAdded) resetAdbConfiguration() }
                     }
                     .show()
                 false
@@ -138,9 +140,11 @@ class SettingsActivity : BaseActivity() {
             if (sharedPreferences == null || key == null) return
             when (key) {
                 // obf: C0566 case 1 (TimerTask)
-                "language" -> Timer().schedule(200L) {
-                    // obf: RunnableC3749
-                    requireActivity().runOnUiThread {
+                "language" -> {
+                    // fragment-bound: a plain timer crashed in requireActivity() after leaving the screen
+                    lifecycleScope.launch {
+                        // obf: RunnableC3749
+                        delay(200.milliseconds)
                         if (Build.VERSION.SDK_INT < 33) {
                             recreated = true
                             ActivityCompat.recreate(requireActivity())
@@ -162,12 +166,11 @@ class SettingsActivity : BaseActivity() {
                         )
                     }
                     // obf: C2696 case 1 (TimerTask)
-                    Timer().schedule(300L) {
+                    lifecycleScope.launch {
                         // obf: RunnableC0081
-                        requireActivity().runOnUiThread {
-                            recreated = true
-                            ActivityCompat.recreate(requireActivity())
-                        }
+                        delay(300.milliseconds)
+                        recreated = true
+                        ActivityCompat.recreate(requireActivity())
                     }
                 }
                 "theme" -> {

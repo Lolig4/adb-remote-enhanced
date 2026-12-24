@@ -7,7 +7,6 @@ import com.google.android.material.shape.EdgeTreatment
 import com.google.android.material.shape.ShapeAppearanceModel
 import com.google.android.material.shape.TriangleEdgeTreatment
 import com.google.gson.Gson
-import com.google.gson.JsonSyntaxException
 import com.jcapps.adbremote.R
 import com.jcapps.adbremote.model.IconShape
 import com.jcapps.adbremote.model.IconShapeData
@@ -72,7 +71,8 @@ fun createShapeAppearanceModel(iconShape: IconShape, size: Float): ShapeAppearan
 // obf: m3421
 fun parseIconShape(json: String?): IconShape {
     if (json == null) return IconShapes.ROUNDED_SQUARE
-    return try {
+    // Clipboard input: Gson returns null for blank text and leaves missing objects null.
+    return runCatching {
         val shape = Gson().fromJson(json, IconShape::class.java)
         val range = 0..100
         if (shape.corners.topLeft.size in range &&
@@ -88,9 +88,7 @@ fun parseIconShape(json: String?): IconShape {
         } else {
             IconShapes.ROUNDED_SQUARE
         }
-    } catch (_: JsonSyntaxException) {
-        IconShapes.ROUNDED_SQUARE
-    }
+    }.getOrDefault(IconShapes.ROUNDED_SQUARE)
 }
 
 // obf: m3422

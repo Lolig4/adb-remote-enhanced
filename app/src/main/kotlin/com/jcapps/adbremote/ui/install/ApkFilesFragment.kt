@@ -1,6 +1,7 @@
 package com.jcapps.adbremote.ui.install
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,6 +20,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.jcapps.adbremote.R
 import com.jcapps.adbremote.model.ConnectionStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,13 +42,22 @@ class ApkFilesFragment : InstallListFragment() {
     private val legacyStoragePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { load() }
 
+    private var loadJob: Job? = null
+
+    private val onInstalled: () -> Unit = { if (view != null) load() }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         binding.installPick.visibility = View.VISIBLE
         binding.installPick.setOnClickListener {
             pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "application/zip"))
         }
-        host.addOnInstalledListener { if (isAdded) load() }
+        host.addOnInstalledListener(onInstalled)
+    }
+
+    override fun onDestroyView() {
+        host.removeOnInstalledListener(onInstalled)
+        super.onDestroyView()
     }
 
     /** ViewPager2 resumes only the visible page, so this runs when the tab is opened. */
@@ -86,16 +97,18 @@ class ApkFilesFragment : InstallListFragment() {
 
     private fun load() {
         if (adapter.items.isEmpty()) showLoading(true)
-        viewLifecycleOwner.lifecycleScope.launch {
-            val context = requireContext().applicationContext
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            // the activity context (app language); captured because the fragment may detach during the IO work
+            val context = requireContext()
             val access = hasStorageAccess()
             val ip = PreferenceManager.getDefaultSharedPreferences(context).getString("current_device_ip", null)
-            val phone = async(Dispatchers.IO) { if (access) phoneEntries() else emptyList() }
+            val phone = async(Dispatchers.IO) { if (access) phoneEntries(context) else emptyList() }
             val tv = async(Dispatchers.IO) {
                 runCatching {
                     // not connected -> don't probe the TV, show the "not reachable" hint right away
                     if (!ConnectionStatus.isConnected) error("not connected")
-                    ip?.let { tvEntries(SideloadApi(it)) } ?: error("no device")
+                    ip?.let { tvEntries(context, SideloadApi(it)) } ?: error("no device")
                 }
             }
             val phoneItems = phone.await()
@@ -125,8 +138,7 @@ class ApkFilesFragment : InstallListFragment() {
         }
     }
 
-    private fun phoneEntries(): List<InstallItem.Entry> {
-        val context = requireContext().applicationContext
+    private fun phoneEntries(context: Context): List<InstallItem.Entry> {
         val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val temp = File(context.cacheDir, "apkinfo")
         return download.walkTopDown().maxDepth(3)
@@ -136,7 +148,7 @@ class ApkFilesFragment : InstallListFragment() {
                 val info = ApkInfoReader.read(file, context.packageManager, temp)
                 InstallItem.Entry(
                     title = info.label,
-                    subtitle = subtitle(info.versionName, file.length(), file.name),
+                    subtitle = subtitle(context, info.versionName, file.length(), file.name),
                     badge = null,
                     icon = info.icon,
                     iconUrl = null,
@@ -145,16 +157,16 @@ class ApkFilesFragment : InstallListFragment() {
             }.toList()
     }
 
-    private fun tvEntries(api: SideloadApi): List<InstallItem.Entry> = api.listTvFiles().map { f ->
+    private fun tvEntries(context: Context, api: SideloadApi): List<InstallItem.Entry> = api.listTvFiles().map { f ->
         val label = f.label ?: f.name
         val badge = when {
             f.installedVersionCode < 0 -> null
-            f.versionCode > f.installedVersionCode -> getString(R.string.install_update)
-            else -> getString(R.string.install_installed_on_tv)
+            f.versionCode > f.installedVersionCode -> context.getString(R.string.install_update)
+            else -> context.getString(R.string.install_installed_on_tv)
         }
         InstallItem.Entry(
             title = label,
-            subtitle = subtitle(f.versionName, f.size, f.name),
+            subtitle = subtitle(context, f.versionName, f.size, f.name),
             badge = badge,
             icon = null,
             iconUrl = api.iconUrl(f.path),
@@ -162,14 +174,14 @@ class ApkFilesFragment : InstallListFragment() {
         )
     }
 
-    private fun subtitle(versionName: String?, size: Long, fileName: String) =
-        listOfNotNull(versionName, Formatter.formatShortFileSize(requireContext(), size), fileName).joinToString(" · ")
+    private fun subtitle(context: Context, versionName: String?, size: Long, fileName: String) =
+        listOfNotNull(versionName, Formatter.formatShortFileSize(context, size), fileName).joinToString(" · ")
 
     /** Copies the picked document into the cache and runs the normal install flow on that copy. */
     private fun installPicked(uri: Uri) {
         viewLifecycleOwner.lifecycleScope.launch {
             val context = requireContext().applicationContext
-            val source = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "picked.apk"
@@ -181,9 +193,16 @@ class ApkFilesFragment : InstallListFragment() {
                     context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
                     val info = ApkInfoReader.read(file, context.packageManager, File(context.cacheDir, "apkinfo"))
                     ApkSource.PhoneFile(info.label, info.packageName, info.versionName, info.versionCode, file, deleteAfter = true)
-                }.getOrNull()
+                }
             }
-            if (source != null && isAdded) host.sideloader.start(source)
+            if (!isAdded) return@launch
+            result.onSuccess { host.sideloader.start(it) }.onFailure { e ->
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.install_failed_title)
+                    .setMessage(e.message ?: e.toString())
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+            }
         }
     }
 }

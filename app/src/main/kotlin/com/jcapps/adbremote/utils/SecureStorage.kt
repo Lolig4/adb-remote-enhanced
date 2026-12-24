@@ -42,6 +42,8 @@ object SecureStorage {
     }
 
     // obf: m6022
+    // Synchronized: two first-time callers would each generate a key and the second would replace the first.
+    @Synchronized
     private fun getSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE)
         keyStore.load(null)

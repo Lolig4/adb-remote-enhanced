@@ -72,14 +72,16 @@ class DialogNtp : BaseBottomSheet<DialogNtpBinding>() {
             setLoading(true)
             // obf: C1358
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                val (isSuccess, error) = runCatching {
+                val result = runCatching {
                     val api = ApiClient.create(ipAddress)
                     val response = if (server.isBlank()) api.deleteNtpServer() else api.setNtpServer(server)
                     // Fix (rebuild): the original showed response.data, which is null for errors -> empty error
                     if (response.status) Pair(true, null) else Pair(false, response.message ?: response.data)
-                }.getOrElse { Pair(false, getString(R.string.failed_connect_device)) }
+                }
                 // obf: C3768
                 withContext(Dispatchers.Main) {
+                    // getString only here: the sheet may be gone when a cancelled request fails
+                    val (isSuccess, error) = result.getOrElse { Pair(false, getString(R.string.failed_connect_device)) }
                     setLoading(false)
                     if (isSuccess) {
                         binding.inputLayoutText.helperText = getString(R.string.ntp_server_has_been_configured)
@@ -93,12 +95,13 @@ class DialogNtp : BaseBottomSheet<DialogNtpBinding>() {
         setLoading(true)
         // obf: C0489
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val (server, error) = runCatching {
+            val result = runCatching {
                 val response = ApiClient.create(ipAddress).getNtpServer()
                 if (response.status) Pair(response.data, null) else Pair(null, response.message ?: response.data)
-            }.getOrElse { Pair(null, getString(R.string.failed_connect_device)) }
+            }
             // obf: C2239
             withContext(Dispatchers.Main) {
+                val (server, error) = result.getOrElse { Pair(null, getString(R.string.failed_connect_device)) }
                 setLoading(false)
                 if (server != null) {
                     binding.inputEnterTextHere.setText(server, false)

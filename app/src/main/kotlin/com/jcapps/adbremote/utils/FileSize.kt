@@ -9,6 +9,6 @@ fun formatFileSize(size: Long): String {
     val divisors = longArrayOf(
         1, 1000, 1000000, 1000000000, 1000000000000L, 1000000000000000L, 1000000000000000000L,
     )
-    val index = minOf((63 - java.lang.Long.numberOfLeadingZeros(size)) / 10, 6)
+    val index = divisors.indexOfLast { size >= it }
     return String.format(Locale.getDefault(), "%.2f %s", size.toDouble() / divisors[index], units[index])
 }

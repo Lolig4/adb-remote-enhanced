@@ -18,7 +18,6 @@ import android.database.MatrixCursor
 import android.os.Binder
 import android.os.Build
 import android.os.Process
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.jcapps.adbremote.provider.common.ChannelProxyFileDescriptorCallback
 import com.jcapps.adbremote.utils.MimeTypeTable
@@ -130,9 +129,11 @@ class FileProvider : ContentProvider() {
     // obf: openFile — maps the PFD mode to OpenOptions and opens a proxy fd over the FTP channel
     // RECON-UNSURE: StorageManager.openProxyFileDescriptor is API 26; the artifact calls it without
     // an SDK check although minSdk is 23.
-    @RequiresApi(Build.VERSION_CODES.O)
     @Throws(FileNotFoundException::class)
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            throw FileNotFoundException("Opening remote files requires Android 8.0.")
+        }
         val path = uri.fileProviderPath
         val modeBits = ParcelFileDescriptor.parseMode(mode)
         val options = modeBits.toOpenOptions()
@@ -155,8 +156,10 @@ class FileProvider : ContentProvider() {
                 ChannelProxyFileDescriptorCallback(channel).toProxyFileDescriptorCallback(),
                 callbackHandler,
             )
-        } catch (e: IOException) {
-            throw e.toFileNotFoundException()
+        } catch (e: Throwable) {
+            // No proxy descriptor took ownership of the channel, so return its FTP client here.
+            runCatching { channel.close() }.onFailure { it.printStackTrace() }
+            throw if (e is IOException) e.toFileNotFoundException() else e
         }
     }
 

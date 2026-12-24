@@ -64,6 +64,7 @@ class NavDirectoryAdapter(
             // obf: ViewOnClickListenerC2376 case 14
             binding.root.setOnClickListener {
                 val position = absoluteAdapterPosition
+                if (position == RecyclerView.NO_POSITION) return@setOnClickListener
                 val count = position + 1
                 if (directories.size != count) {
                     onSelected(directories[position])

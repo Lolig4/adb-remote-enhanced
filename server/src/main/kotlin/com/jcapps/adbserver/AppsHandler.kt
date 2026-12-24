@@ -169,7 +169,7 @@ class AppsHandler(param: Param, private val context: Context, private val mode: 
             val className = component.className
             // RECON-UNSURE: why "$" (nested activity classes) switches to action+package; kept as is.
             val command = if (className.contains("$")) {
-                "am start -a " + launchIntent!!.action + " -p " + launchIntent.`package`
+                "am start -a " + launchIntent.action + " -p " + launchIntent.`package`
             } else {
                 "am start -n " + component.packageName + '/' + component.className
             }

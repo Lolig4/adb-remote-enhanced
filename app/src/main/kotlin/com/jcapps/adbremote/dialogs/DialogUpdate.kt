@@ -10,9 +10,10 @@ import androidx.preference.PreferenceManager
 import androidx.transition.TransitionManager
 import com.jcapps.adbremote.R
 import com.jcapps.adbremote.databinding.DialogUpdateBinding
-import com.jcapps.adbremote.model.AppConfig
+import com.jcapps.adbremote.model.AppUpdate
 import com.jcapps.adbremote.model.Link
 import com.jcapps.adbremote.utils.PlayStore
+import com.jcapps.adbremote.utils.UpdateChecker
 import com.jcapps.adbremote.utils.getParcelableCompat
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
@@ -20,8 +21,7 @@ import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.linkify.LinkifyPlugin
 
 /**
- * In-app update prompt for [AppConfig.Update] (argument "update"). Non-optional updates are not
- * cancelable and close the app on "later".
+ * Offers a newer release ([AppUpdate], argument "update") from GitHub.
  */
 class DialogUpdate : BaseBottomSheet<DialogUpdateBinding>() {
     // obf: C1586
@@ -37,20 +37,12 @@ class DialogUpdate : BaseBottomSheet<DialogUpdateBinding>() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        val update = requireArguments().getParcelableCompat(ARG_UPDATE, AppConfig.Update::class.java)
+        val update = requireArguments().getParcelableCompat(ARG_UPDATE, AppUpdate::class.java)
         if (update == null) {
             dismiss()
             return
         }
-        isCancelable = update.optional
         binding.textTitle.text = update.title
-        // RECON-UNSURE: inlined PlayStore member extension `Context.isPackageEnabled(packageName)`
-        //  ("<this>"/"packageName" checks) — name unknown, body inlined here.
-        val isPlayStoreAvailable = try {
-            requireContext().packageManager.getApplicationInfo("com.android.vending", 0).enabled
-        } catch (e: Exception) {
-            false
-        }
         val markwon = Markwon.builder(requireContext())
             // obf: C0554 case 1
             .usePlugin(object : AbstractMarkwonPlugin() {
@@ -63,59 +55,28 @@ class DialogUpdate : BaseBottomSheet<DialogUpdateBinding>() {
             //  Linkify.addLinks(mask 7 = WEB_URLS|EMAIL_ADDRESSES|PHONE_NUMBERS))
             .usePlugin(LinkifyPlugin.create())
             .build()
-        markwon.setMarkdown(binding.textAppRequestingApplyIconPack, update.message)
-        binding.btnUpdate.setText(if (isPlayStoreAvailable) R.string.update else R.string.download)
-        // obf: ViewOnClickListenerC0827 (default case)
+        markwon.setMarkdown(binding.textAppRequestingApplyIconPack, update.notes)
+        binding.btnUpdate.setText(R.string.download)
         binding.btnUpdate.setOnClickListener {
-            if (isPlayStoreAvailable) {
-                with(PlayStore) {
-                    requireActivity().launchOnPlayStore(update.packageName)
-                }
-            } else {
-                with(PlayStore) {
-                    requireActivity().launchLink(Link(update.download, null))
-                }
+            with(PlayStore) {
+                requireActivity().launchLink(Link(update.downloadUrl, null))
             }
-            if (update.optional) {
-                dismiss()
-            }
+            dismiss()
         }
-        // lambda case 0
-        binding.btnClose.setOnClickListener {
-            close(update.optional)
-        }
-        // lambda case 1
-        binding.btnCancel.setOnClickListener {
-            close(update.optional)
-        }
-        binding.btnMore.visibility = if (update.optional && update.skippable) View.VISIBLE else View.GONE
+        binding.btnClose.setOnClickListener { dismiss() }
+        binding.btnCancel.setOnClickListener { dismiss() }
         // obf: ViewOnClickListenerC2219 case 8
         binding.btnMore.setOnClickListener {
-            // RECON-UNSURE: inlined app Fragment extension (receiver check "<this>")
             TransitionManager.beginDelayedTransition(requireView().parent as ViewGroup)
             binding.btnMore.visibility = View.GONE
             binding.btnIgnoreTime.visibility = View.VISIBLE
         }
-        // lambda case 2 (ignore this version)
+        // not offered again until the next release
         binding.btnIgnoreTime.setOnClickListener {
             PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
-                .putLong("ignored_update_version", update.version)
+                .putString(UpdateChecker.KEY_IGNORED_VERSION, update.version)
                 .apply()
             dismiss()
-        }
-    }
-
-    /** Optional update: just dismiss; mandatory: close the app (finishAffinity, else finish). */
-    // obf: m3667
-    private fun close(optional: Boolean) {
-        if (optional) {
-            dismiss()
-            return
-        }
-        runCatching {
-            requireActivity().finishAffinity()
-        }.onFailure {
-            requireActivity().finish()
         }
     }
 
@@ -124,7 +85,7 @@ class DialogUpdate : BaseBottomSheet<DialogUpdateBinding>() {
         const val ARG_UPDATE = "update"
 
         /** Inlined at its only call site (C3479). */
-        fun show(fragmentManager: FragmentManager, update: AppConfig.Update) {
+        fun show(fragmentManager: FragmentManager, update: AppUpdate) {
             val dialog = DialogUpdate()
             dialog.arguments = Bundle().apply { putParcelable(ARG_UPDATE, update) }
             dialog.show(fragmentManager, DialogUpdate::class.java.name)

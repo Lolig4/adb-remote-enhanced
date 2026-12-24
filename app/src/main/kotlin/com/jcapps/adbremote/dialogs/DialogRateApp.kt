@@ -4,9 +4,8 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.preference.PreferenceManager
+import com.jcapps.adbremote.Constants
 import com.jcapps.adbremote.databinding.DialogRateAppBinding
-import com.jcapps.adbremote.prefs.AppPrefs
 import com.jcapps.adbremote.utils.PlayStore
 
 /** Rate prompt: "ed" opens the Telegram channel link from the remote config, "dz" the Play Store page. */
@@ -21,9 +20,8 @@ class DialogRateApp : BaseBottomSheet<DialogRateAppBinding>() {
         super.onViewCreated(view, savedInstanceState)
         // lambda case 0
         binding.btnSendFeedback.setOnClickListener {
-            val link = AppPrefs(PreferenceManager.getDefaultSharedPreferences(requireContext())).config.telegramChannel
             with(PlayStore) {
-                requireContext().launchLink(link)
+                requireContext().launchLink(Constants.telegramLink)
             }
             dismiss()
         }

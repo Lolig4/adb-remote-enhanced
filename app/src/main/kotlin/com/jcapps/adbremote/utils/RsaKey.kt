@@ -5,7 +5,6 @@ import java.security.KeyFactory
 import java.security.PrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
 import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 /*
  * ADB RSA key helpers (app top-level functions R8-merged into helper class `eb` / inlined into
@@ -22,7 +21,6 @@ fun readPrivateKey(privateKeyFile: File): String? = try {
 
 /** Decodes a PKCS#8 PEM private key ("-----BEGIN PRIVATE KEY-----") with the BC provider. */
 // obf: eb.m1179
-@OptIn(ExperimentalEncodingApi::class)
 fun parsePrivateKey(pem: String): PrivateKey? {
     val base64 = pem
         .replace("-----BEGIN PRIVATE KEY-----", "")

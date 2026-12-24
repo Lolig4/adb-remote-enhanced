@@ -314,11 +314,10 @@ class FtpFileByteChannel(
         val buffer = ByteBuffer.allocate(BUFFER_SIZE)
         synchronized(clientLock) {
             client.setRestartOffset(offset)
+            // Without a data stream there is no pending command; waiting for its reply would hang.
             val inputStream = client.retrieveFileStream(path)
+                ?: client.throwNegativeReplyCodeException()
             try {
-                if (inputStream == null) {
-                    client.throwNegativeReplyCodeException()
-                }
                 inputStream.use {
                     val array = buffer.array()
                     val arrayOffset = buffer.arrayOffset()
@@ -378,7 +377,7 @@ private class ByteBufferInputStream(
         if (n <= 0) {
             return 0
         }
-        val skipLength = n.toInt().coerceAtMost(buffer.remaining())
+        val skipLength = n.coerceAtMost(buffer.remaining().toLong()).toInt()
         buffer.position(buffer.position() + skipLength)
         return skipLength.toLong()
     }

@@ -56,7 +56,7 @@ class SupportedAppsHandler(param: Param, private val context: Context) : BaseHan
             } else {
                 pkgManager.queryIntentActivities(intent, 65536) // MATCH_DEFAULT_ONLY
             }
-            val resolveInfos = queried!! // obf: AbstractC0353.m366 (NPE)
+            val resolveInfos = queried // obf: AbstractC0353.m366 (NPE)
             val supportedApps = ArrayList<SupportedApp>()
             for (resolveInfo in resolveInfos) {
                 val supportedApp: SupportedApp? = if (resolveInfo == null) {

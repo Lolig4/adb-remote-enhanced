@@ -27,7 +27,7 @@ class IconShapePreference(context: Context, attrs: AttributeSet) : Preference(co
     private val titleRes: Int = R.string.apps_icon_shape
 
     // obf: f1574
-    lateinit var iconData: IconShapeData
+    var iconData: IconShapeData
 
     // RECON: R8 inlined this public wrapper at its only call site (SettingsActivity)
     fun notifyIconChanged() = notifyChanged()

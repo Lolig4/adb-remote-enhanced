@@ -2,12 +2,15 @@ package com.jcapps.adbremote.api.adb
 
 import com.jcapps.adbremote.api.adb.commands.BinaryCommand
 import com.jcapps.adbremote.model.ProcessStream
+import com.jcapps.adbremote.utils.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /**
  * Drives an `adb -s <serial> shell` process via [AdbBinary] (ADB-binary control mode): queued
@@ -31,6 +34,7 @@ class AdbDeviceHelper(
     private val commands: Channel<BinaryCommand> = Channel(Channel.UNLIMITED)
 
     // obf: f13437 — the running shell ProcessStream
+    @Volatile
     private var processStream: ProcessStream? = null
 
     // obf: f13434 — the running write coroutine
@@ -40,7 +44,7 @@ class AdbDeviceHelper(
     private fun writeLine(line: String) {
         val out = processStream?.stdIn ?: return
         val withNewline = line.takeIf { it.endsWith("\n") } ?: line.plus("\n")
-        out.writeBytes(withNewline)
+        out.write(withNewline.toByteArray()) // writeBytes() would mangle non-ASCII text
         out.flush()
     }
 
@@ -59,27 +63,46 @@ class AdbDeviceHelper(
         stop()
         job = scope.launch {
             // obf: C2045
-            processStream = runCatching { adb.openShell(getDeviceSerial() as String) }.getOrNull()
-            if (processStream != null) {
-                for (command in commands) {
+            if (openShell() == null) return@launch
+            for (command in commands) {
+                if (processStream == null) openShell() // the previous shell broke
+                try {
                     when (command) {
                         is BinaryCommand.KeyEvent -> writeLine("input keyevent " + command.keyCode)
                         is BinaryCommand.Text -> writeLine("input text " + quote(command.text))
                     }
+                } catch (e: IOException) {
+                    // e.g. the device went away; uncaught this would crash the app
+                    Logger.log("ADB shell closed: " + e.message)
+                    if (isActive) closeShell() // after stop() it may be the next shell
                 }
             }
         }
     }
 
+    private fun CoroutineScope.openShell(): ProcessStream? {
+        val stream = runCatching { adb.openShell(getDeviceSerial() as String) }.getOrNull()
+        if (stream != null && !isActive) { // stopped while the process was starting
+            stream.process.destroy()
+            return null
+        }
+        processStream = stream
+        return stream
+    }
+
+    private fun closeShell() {
+        processStream?.apply {
+            try { stdIn.close() } catch (e: Exception) {}
+            try { stdOut.close() } catch (e: Exception) {}
+            try { stdError.close() } catch (e: Exception) {}
+            process.destroy()
+        }
+        processStream = null
+    }
+
     // obf: m6405 — close the shell stream and cancel the read coroutine
     fun stop() {
-        runCatching {
-            processStream?.apply {
-                try { stdIn.close() } catch (e: Exception) {}
-                try { stdOut.close() } catch (e: Exception) {}
-                try { stdError.close() } catch (e: Exception) {}
-            }
-        }
         job?.cancel()
+        closeShell()
     }
 }

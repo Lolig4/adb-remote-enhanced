@@ -27,7 +27,6 @@ import com.jcapps.adbremote.model.ProgressFTPFile
 import com.jcapps.adbremote.model.ProgressState
 import com.jcapps.adbremote.model.SelectedFile
 import com.jcapps.adbremote.model.ServerState
-import com.jcapps.adbremote.model.SimpleResult
 import com.jcapps.adbremote.model.TransferType
 import com.jcapps.adbremote.model.UiProgressFile
 import com.jcapps.adbremote.prefs.DevicesStore
@@ -55,6 +54,7 @@ import com.jcapps.adbremote.utils.toTreeDocumentFile
 import com.jcapps.adbremote.utils.updateServerState
 import com.jcapps.adbremote.views.State
 import com.jcapps.adbremote.views.StateView
+import java.io.IOException
 import java.util.Locale
 import java8.nio.file.Path
 import kotlinx.coroutines.CancellationException
@@ -85,6 +85,9 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
 
     // obf: f9864
     private lateinit var adapter: ProgressFilesAdapter
+
+    // Main-thread source of truth: adapter.differ.currentList lags behind while a diff is running.
+    private var items: List<UiProgressFile> = emptyList()
 
     // obf: f9865 (C3079 case 5)
     private val locale: Locale by lazy { Locale.getDefault() }
@@ -123,6 +126,9 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
 
     override fun onDestroyView() {
         adbServiceLauncher?.unregisterReceiver()
+        // The transfers run on their own scope; without this they outlive a destroyed sheet
+        // (and run twice after the activity is recreated).
+        cancelTransfers()
         onDismissed?.invoke(isCompleted)
         super.onDestroyView()
     }
@@ -135,7 +141,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         setTotalPercent(0)
 
         // obf: C3951 (+ collector C3416 case 1)
-        lifecycleScope.launch {
+        viewLifecycleOwner.lifecycleScope.launch {
             var collected = false
             serverState.collect { state ->
                 if (collected) {
@@ -161,20 +167,22 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         basePrefs = JsonPrefs(PreferenceManager.getDefaultSharedPreferences(requireContext()))
         // obf: C3191 case 0 — restart the FTP server with the saved settings
         val launcher = AdbServiceLauncher(requireActivity(), onDisconnected = {
-            val ipAddress = basePrefs.dataStore.getString("current_device_ip", null)
-            val ftpSettings = DialogFtpSettings.loadFtpSettings(basePrefs)
-            val apiService = apiServiceFor(ipAddress!!)
-            val config = ftpSettings!!.toFtpConfig(ipAddress)
-            // obf: C3260
+            val ipAddress = basePrefs.dataStore.getString("current_device_ip", null) ?: return@AdbServiceLauncher
+            val ftpSettings = DialogFtpSettings.loadFtpSettings(basePrefs) ?: return@AdbServiceLauncher
+            val apiService = apiServiceFor(ipAddress)
+            val config = ftpSettings.toFtpConfig(ipAddress)
+            // obf: C3260 (C1058: empty result handler)
             lifecycleScope.launch(Dispatchers.IO) {
-                val result = runCatching {
+                try {
                     updateServerState(ServerState.STARTING)
                     val response = apiService.startFtp(config)
                     updateServerState(if (response.status) ServerState.RUNNING else ServerState.NOT_STARTED)
-                    SimpleResult(status = response.status, message = if (response.status) response.data else response.message ?: response.data)
-                }.getOrElse { SimpleResult(status = false, message = it.message) }
-                // obf: C1058 (empty body)
-                withContext(Dispatchers.Main) { result }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.log("Starting FTP server failed: " + e.message)
+                    updateServerState(ServerState.NOT_STARTED)
+                }
             }
         })
         adbServiceLauncher = launcher
@@ -184,9 +192,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         binding.list.adapter = adapter
         // obf: ဉဖဋဏဂငဋ case 0
         binding.btnCancel.setOnClickListener {
-            fileUploader?.cancel()
-            fileDownloader?.cancel()
-            ftpFileCopier?.cancel()
+            cancelTransfers()
             dismiss()
         }
 
@@ -222,7 +228,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                             val uiFiles = files.filter { !it.isDirectory }.map { UiProgressFile(it) }
                             // obf: C3099
                             withContext(Dispatchers.Main) {
-                                adapter.differ.submitList(uiFiles) {
+                                showItems(uiFiles) {
                                     // obf: RunnableC4048 case 0
                                     setButtonEnabled(true)
                                     fileUploader = FileUploader(requireContext().contentResolver, files, this@DialogFileProgress)
@@ -247,7 +253,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                             val uiFiles = files.filter { !it.isDirectory }.map { UiProgressFile(it) }
                             // obf: C3786
                             withContext(Dispatchers.Main) {
-                                adapter.differ.submitList(uiFiles) {
+                                showItems(uiFiles) {
                                     // obf: RunnableC4048 case 1
                                     beginDelayedTransition()
                                     setState(State.SUCCESS)
@@ -279,10 +285,10 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                                     // obf: C2168
                                     withContext(Dispatchers.Main) { dismiss() }
                                 } else {
-                                    startDownload(targetDir, listFilesRecursively(source))
+                                    startDownload(targetDir, getFolderContent(source) ?: return@launch)
                                 }
                             } else {
-                                startDownload(folder, getSingleFile(source))
+                                startDownload(folder, getSingleFile(source) ?: return@launch)
                             }
                         }
                     }
@@ -303,7 +309,11 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                     viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                         val source = authority.getPath(selectedFile.path)
                         val destPath: Path = if (selectedFile.isDirectory) destFolder.resolve(selectedFile.name) else destFolder
-                        val files = if (selectedFile.isDirectory) listFilesRecursively(source) else getSingleFile(source)
+                        val files = if (selectedFile.isDirectory) {
+                            getFolderContent(source) ?: return@launch
+                        } else {
+                            getSingleFile(source) ?: return@launch
+                        }
                         startCopy(FtpFileCopier.Type.COPY, source, destPath, files)
                     }
                 }
@@ -328,17 +338,10 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                                 startCopy(FtpFileCopier.Type.MOVE, source, destFolder.resolve(selectedFile.name), files)
                             } else {
                                 // obf: C0499
-                                withContext(Dispatchers.Main) {
-                                    MaterialAlertDialogBuilder(requireContext())
-                                        .setTitle(R.string.unexpected_error_occurred)
-                                        .setMessage(result.message)
-                                        .setPositiveButton(R.string.ok, null)
-                                        .setOnDismissListener { dismiss() }
-                                        .show()
-                                }
+                                showErrorAndDismiss(result.message)
                             }
                         } else {
-                            startCopy(FtpFileCopier.Type.MOVE, source, destFolder, getSingleFile(source))
+                            startCopy(FtpFileCopier.Type.MOVE, source, destFolder, getSingleFile(source) ?: return@launch)
                         }
                     }
                 }
@@ -350,9 +353,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         binding.btnPause.setOnClickListener {
             when (buttonState) {
                 ButtonState.PAUSE -> {
-                    fileUploader?.cancel()
-                    fileDownloader?.cancel()
-                    ftpFileCopier?.cancel()
+                    cancelTransfers()
                     setButtonState(ButtonState.RESUME)
                 }
                 ButtonState.RESUME -> resumeTransfers(true)
@@ -401,7 +402,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         val uiFiles = files.filter { !it.isDirectory }.map { UiProgressFile(it) }
         // obf: C0287
         withContext(Dispatchers.Main) {
-            adapter.differ.submitList(uiFiles) {
+            showItems(uiFiles) {
                 // obf: RunnableC0506 case 2
                 setState(State.SUCCESS)
                 setListVisible(true)
@@ -413,15 +414,62 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         }
     }
 
-    /** The single transfer item for the file at [path] (empty when missing). */
+    /** The single transfer item for the file at [path]; shows an error and returns null when unavailable. */
     // obf: m5011
-    private fun getSingleFile(path: FtpPath): List<ProgressFTPFile> {
-        val file = runCatching {
+    private suspend fun getSingleFile(path: FtpPath): List<ProgressFTPFile>? {
+        val result = runCatching {
             FtpClientHelper.getFileOrNull(path)?.let { ftpFile ->
                 ProgressFTPFile(1, ftpFile.name, ftpFile.name, ftpFile.size, ftpFile.isDirectory, path, ftpFile.mimeType, emptyList())
             }
-        }.getOrNull()
-        return if (file == null) emptyList() else listOf(file)
+        }
+        val file = result.getOrNull()
+        if (file == null) {
+            // An empty list would be reported as a finished transfer
+            showErrorAndDismiss(result.exceptionOrNull()?.message)
+            return null
+        }
+        return listOf(file)
+    }
+
+    /** Everything below the folder at [path]; shows an error and returns null when it cannot be listed. */
+    private suspend fun getFolderContent(path: FtpPath): List<ProgressFTPFile>? =
+        try {
+            listFilesRecursively(path)
+        } catch (e: IOException) {
+            showErrorAndDismiss(e.message)
+            null
+        }
+
+    private suspend fun showErrorAndDismiss(message: String?) {
+        withContext(Dispatchers.Main) {
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.unexpected_error_occurred)
+                .setMessage(message)
+                .setPositiveButton(R.string.ok, null)
+                .setOnDismissListener { dismiss() }
+                .show()
+        }
+    }
+
+    private fun showItems(uiFiles: List<UiProgressFile>, onShown: () -> Unit) {
+        items = uiFiles
+        adapter.differ.submitList(uiFiles) {
+            if (view != null) onShown()
+        }
+    }
+
+    /** Callable from the transfer threads; the list is only touched on Main. */
+    private fun updateItem(id: Int, transform: (UiProgressFile) -> UiProgressFile) {
+        lifecycleScope.launch(Dispatchers.Main.immediate) {
+            items = items.map { if (it.file.id == id) transform(it) else it }
+            adapter.differ.submitList(items)
+        }
+    }
+
+    private fun cancelTransfers() {
+        fileUploader?.cancel()
+        fileDownloader?.cancel()
+        ftpFileCopier?.cancel()
     }
 
     /** Shows the download items and starts the [FileDownloader] once the list is committed. */
@@ -430,7 +478,7 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
         val uiFiles = files.filter { !it.isDirectory }.map { UiProgressFile(it) }
         // obf: C0531
         withContext(Dispatchers.Main) {
-            adapter.differ.submitList(uiFiles) {
+            showItems(uiFiles) {
                 // obf: RunnableC2443 case 2
                 beginDelayedTransition()
                 setState(State.SUCCESS)
@@ -478,7 +526,9 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
             val devicesStore = DevicesStore(PreferenceManager.getDefaultSharedPreferences(requireContext()))
             val adbBinary = AdbBinary(requireContext())
             val device = devicesStore.getDefault()
-            if (device != null) {
+            if (device == null) {
+                showDisconnected()
+            } else {
                 Logger.log("reconnecting device ...")
                 adbBinary.connect(device.ipAddress, device.port, 2000L) { type, result ->
                     // obf: C1920 case 1
@@ -490,16 +540,20 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
                     Logger.log("type: " + typeName + ", output: " + result.output + ", error: " + result.error)
                     if (type == CommandResultType.SUCCESS) {
                         adbServiceLauncher?.startService()
-                    } else {
-                        beginDelayedTransition()
-                        setListVisible(false)
-                        setState(State.DISCONNECTED)
-                        setButtonState(ButtonState.RESUME)
-                        setButtonEnabled(true)
+                    } else if (view != null) {
+                        showDisconnected()
                     }
                 }
             }
         }
+    }
+
+    private fun showDisconnected() {
+        beginDelayedTransition()
+        setListVisible(false)
+        setState(State.DISCONNECTED)
+        setButtonState(ButtonState.RESUME)
+        setButtonEnabled(true)
     }
 
     // obf: m5014
@@ -509,45 +563,37 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
 
     // obf: m5015
     override fun onFileProgress(id: Int, percent: Int, processedSize: String) {
-        val list = adapter.differ.currentList.map {
-            if (it.file.id == id) {
-                it.copy(
-                    processedSize = processedSize,
-                    percent = percent,
-                    state = if (percent == 100) ProgressState.COMPLETED else ProgressState.PENDING,
-                    error = null,
-                )
-            } else {
-                it
-            }
+        updateItem(id) {
+            it.copy(
+                processedSize = processedSize,
+                percent = percent,
+                state = if (percent == 100) ProgressState.COMPLETED else ProgressState.PENDING,
+                error = null,
+            )
         }
-        adapter.differ.submitList(list, null)
     }
 
     // obf: AbstractC4056.m6636 (inlined part)
     override fun onFileError(id: Int, e: Exception) {
         val isCancelled = e is CancellationException
-        val list = adapter.differ.currentList.map {
-            if (it.file.id == id) {
-                if (isCancelled) {
-                    it.copy(state = ProgressState.PAUSE, error = null)
-                } else {
-                    it.copy(state = ProgressState.ERROR, error = e.message)
-                }
+        updateItem(id) {
+            if (isCancelled) {
+                it.copy(state = ProgressState.PAUSE, error = null)
             } else {
-                it
+                it.copy(state = ProgressState.ERROR, error = e.message)
             }
         }
-        adapter.differ.submitList(list, null)
     }
 
     // obf: C0561
     override fun onTransferPaused() {
+        if (view == null) return
         setButtonState(ButtonState.RESUME)
     }
 
     // obf: C1482
     override fun onTotalProgress(percent: Int, completed: Boolean) {
+        if (view == null) return
         setTotalPercent(percent)
         binding.progress.setProgressCompat(percent, true)
         if (completed) {
@@ -579,17 +625,13 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
     override fun showConflictDialog(name: String, callback: (ConflictAction, Boolean) -> Unit) {
         val context = requireContext()
         // obf: C3191 case 1
-        val onCancel = {
-            fileDownloader?.cancel()
-            fileUploader?.cancel()
-            ftpFileCopier?.cancel()
-        }
+        val onCancel: () -> Unit = { cancelTransfers() }
         val inflater = LayoutInflater.from(context)
         val dialogBinding = DialogFileConflictBinding.inflate(inflater, null, false)
         dialogBinding.textAdbRemote.text = name
         var checkedItem = 0
         val choices = listOf(Pair(R.string.replace, 0), Pair(R.string.skip, 1), Pair(R.string.keep_both_files, 2))
-        choices.map { (textRes, index) ->
+        choices.forEach { (textRes, index) ->
             val choice = inflater.inflate(R.layout.select_dialog_singlechoice_material, dialogBinding.layoutFileConflict, false) as CheckedTextView
             choice.apply {
                 setText(textRes)
@@ -607,7 +649,6 @@ class DialogFileProgress : BaseBottomSheet<DialogFileProgressBinding>(), Transfe
             val typedValue = TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typedValue, true)
             choice.setBackgroundResource(typedValue.resourceId)
-            choice
         }
         MaterialAlertDialogBuilder(context)
             .setCancelable(false)

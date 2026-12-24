@@ -65,18 +65,19 @@ class IconPackAdapter(
         init {
             // obf: ViewOnClickListenerC2376 case 7
             binding.root.setOnClickListener {
-                val iconPack = getItem(bindingAdapterPosition)!!
+                val iconPack = currentList.getOrNull(bindingAdapterPosition) ?: return@setOnClickListener
                 select(iconPack)
             }
         }
 
         private fun select(iconPack: IconPack) {
             val info = iconPack.info!!
-            val oldIndex = currentList.indexOfFirst { it.info!!.packageName == selectedIconPack }
+            val oldIndex = currentList.indexOfFirst { it.info?.packageName == selectedIconPack }
             val packageName = info.packageName
-            val newIndex = currentList.indexOfFirst { it.info!!.packageName == packageName }
+            val newIndex = currentList.indexOfFirst { it.info?.packageName == packageName }
             selectedIconPack = packageName
-            if (oldIndex != newIndex) {
+            // -1 when the previously selected pack is no longer installed.
+            if (oldIndex >= 0 && oldIndex != newIndex) {
                 notifyItemChanged(oldIndex, Unit)
             }
             notifyItemChanged(newIndex, Unit)

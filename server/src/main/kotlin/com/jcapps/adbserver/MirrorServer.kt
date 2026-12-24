@@ -42,6 +42,7 @@ object MirrorServer {
     const val PORT = 3126
     const val FLAG_CONFIG = 1
     const val FLAG_KEY = 2
+    private const val HANDSHAKE_TIMEOUT_MS = 10_000
 
     private val sessions = ConcurrentHashMap<String, Socket>() // by the phone's token
 
@@ -49,10 +50,15 @@ object MirrorServer {
         thread(name = "mirror-accept", isDaemon = true) {
             val server = try { ServerSocket(PORT) } catch (e: IOException) { println("Mirror: port $PORT busy"); return@thread }
             while (true) {
-                val socket = try { server.accept() } catch (e: IOException) { continue }
+                val socket = try {
+                    server.accept()
+                } catch (e: IOException) {
+                    Thread.sleep(100) // e.g. out of file descriptors: do not spin
+                    continue
+                }
                 thread(name = "mirror-session", isDaemon = true) {
                     try { session(socket) } catch (e: Throwable) { println("Mirror: ${e.message}") }
-                    finally { runCatching { socket.close() } }
+                    finally { MiscUtils.ignoreExceptions { socket.close() } }
                 }
             }
         }
@@ -60,24 +66,31 @@ object MirrorServer {
 
     private fun session(socket: Socket) {
         socket.tcpNoDelay = true
+        socket.soTimeout = HANDSHAKE_TIMEOUT_MS // nobody is authenticated yet
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val token = readLine(input)
         if (token == null || !SharedServer.isAllowed(token)) return
-        sessions.put(token, socket)?.let { old -> runCatching { old.close() } }
-        val params = readLine(input)?.split(' ') ?: return
-        val maxSize = params.getOrNull(0)?.toIntOrNull() ?: 1280
-        val bitRate = params.getOrNull(1)?.toIntOrNull() ?: 4_000_000
-
-        val info = displayInfo()
-        val (w, h) = scaled(info.width, info.height, maxSize)
-        val out = DataOutputStream(socket.getOutputStream())
-        out.writeInt(w); out.writeInt(h); out.flush()
-
-        val injector = Injector(info.width, info.height, w, h)
-        thread(name = "mirror-control", isDaemon = true) {
-            try { control(input, injector) } catch (_: IOException) { runCatching { socket.close() } }
-        }
+        sessions.put(token, socket)?.let { old -> MiscUtils.ignoreExceptions { old.close() } }
         try {
+            val params = readLine(input)?.split(' ') ?: return
+            val maxSize = params.getOrNull(0)?.toIntOrNull() ?: 1280
+            val bitRate = params.getOrNull(1)?.toIntOrNull() ?: 4_000_000
+            socket.soTimeout = 0 // touches and keys may stay away for any time
+
+            val info = displayInfo()
+            val (w, h) = scaled(info.width, info.height, maxSize)
+            val out = DataOutputStream(socket.getOutputStream())
+            out.writeInt(w); out.writeInt(h); out.flush()
+
+            val injector = Injector(info.width, info.height, w, h)
+            thread(name = "mirror-control", isDaemon = true) {
+                try {
+                    control(input, injector)
+                } catch (e: Throwable) { // uncaught, it would end the whole server
+                    if (e !is IOException) println("Mirror: $e")
+                    MiscUtils.ignoreExceptions { socket.close() }
+                }
+            }
             stream(socket, out, info, w, h, bitRate)
         } finally {
             sessions.remove(token, socket)
@@ -96,12 +109,15 @@ object MirrorServer {
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = codec.createInputSurface()
-        val display = Display.create(surface, info, w, h)
-        codec.start()
-        val bufferInfo = MediaCodec.BufferInfo()
+        var surface: Surface? = null
+        var display: Display? = null
+        // encoders are scarce: release also when the setup fails halfway
         try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val inputSurface = codec.createInputSurface().also { surface = it }
+            display = Display.create(inputSurface, info, w, h)
+            codec.start()
+            val bufferInfo = MediaCodec.BufferInfo()
             var chunk = ByteArray(0)
             // a still screen may produce no frames, then only this check notices a client that left
             while (!socket.isClosed) {
@@ -121,10 +137,10 @@ object MirrorServer {
                 codec.releaseOutputBuffer(index, false)
             }
         } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            display.release()
-            surface.release()
+            MiscUtils.ignoreExceptions { codec.stop() }
+            MiscUtils.ignoreExceptions { codec.release() }
+            display?.release()
+            surface?.release()
         }
     }
 
@@ -150,11 +166,15 @@ object MirrorServer {
     private class Display private constructor(private val virtual: VirtualDisplay?, private val token: IBinder?) {
         fun release() {
             virtual?.release()
-            if (token != null) runCatching { surfaceControl().getMethod("destroyDisplay", IBinder::class.java).invoke(null, token) }
+            if (token != null) destroy(token)
         }
 
         companion object {
             fun surfaceControl(): Class<*> = Class.forName("android.view.SurfaceControl")
+
+            fun destroy(token: IBinder) {
+                MiscUtils.ignoreExceptions { surfaceControl().getMethod("destroyDisplay", IBinder::class.java).invoke(null, token) }
+            }
 
             fun create(surface: Surface, info: DisplayData, w: Int, h: Int): Display {
                 // Android 14+: hidden static DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface)
@@ -170,14 +190,19 @@ object MirrorServer {
                 val secure = Build.VERSION.SDK_INT < 30 || (Build.VERSION.SDK_INT == 30 && Build.VERSION.CODENAME != "S")
                 val token = sc.getMethod("createDisplay", String::class.java, Boolean::class.javaPrimitiveType)
                     .invoke(null, "adbremote-mirror", secure) as IBinder
-                sc.getMethod("openTransaction").invoke(null)
                 try {
-                    sc.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java).invoke(null, token, surface)
-                    sc.getMethod("setDisplayProjection", IBinder::class.java, Int::class.javaPrimitiveType, Rect::class.java, Rect::class.java)
-                        .invoke(null, token, 0, Rect(0, 0, info.width, info.height), Rect(0, 0, w, h))
-                    sc.getMethod("setDisplayLayerStack", IBinder::class.java, Int::class.javaPrimitiveType).invoke(null, token, info.layerStack)
-                } finally {
-                    sc.getMethod("closeTransaction").invoke(null)
+                    sc.getMethod("openTransaction").invoke(null)
+                    try {
+                        sc.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java).invoke(null, token, surface)
+                        sc.getMethod("setDisplayProjection", IBinder::class.java, Int::class.javaPrimitiveType, Rect::class.java, Rect::class.java)
+                            .invoke(null, token, 0, Rect(0, 0, info.width, info.height), Rect(0, 0, w, h))
+                        sc.getMethod("setDisplayLayerStack", IBinder::class.java, Int::class.javaPrimitiveType).invoke(null, token, info.layerStack)
+                    } finally {
+                        sc.getMethod("closeTransaction").invoke(null)
+                    }
+                } catch (e: Exception) {
+                    destroy(token)
+                    throw e
                 }
                 return Display(null, token)
             }
@@ -220,7 +245,7 @@ object MirrorServer {
         }
 
         private fun send(event: InputEvent) {
-            runCatching { inject.invoke(manager, event, 0) } // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
+            MiscUtils.ignoreExceptions { inject.invoke(manager, event, 0) } // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
         }
 
         fun touch(action: Int, x: Int, y: Int) {

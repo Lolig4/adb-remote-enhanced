@@ -394,9 +394,7 @@ class ResourceTableParser(buffer: ByteBuffer) {
             0x0200 -> { // TABLE_PACKAGE
                 val header = PackageHeader(0x0200, headerSize, chunkSize)
                 header.id = Buffers.readUInt(buffer).toInt()
-                val name = Buffers.readString(buffer, 128)
-                val nul = name.indexOf('\u0000')
-                if (nul >= 0) name.substring(0, nul) // package name is not kept
+                Buffers.readString(buffer, 128) // package name is not kept
                 header.typeStrings = Buffers.checkedUInt(Buffers.readUInt(buffer))
                 Buffers.readUInt(buffer) // lastPublicType
                 header.keyStrings = Buffers.checkedUInt(Buffers.readUInt(buffer))
@@ -418,10 +416,8 @@ class ResourceTableParser(buffer: ByteBuffer) {
                 buffer.short // mnc
                 val language = ByteArray(2)
                 buffer.get(language)
-                String(language, Charsets.UTF_8).replace(" ", "")
                 val country = ByteArray(2)
                 buffer.get(country)
-                String(country, Charsets.UTF_8).replace(" ", "")
                 Buffers.readUByte(buffer)  // orientation
                 Buffers.readUByte(buffer)  // touchscreen
                 Buffers.readUShort(buffer) // density

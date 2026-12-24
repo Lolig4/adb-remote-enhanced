@@ -45,8 +45,25 @@ class IconPackResources(
 
     /** Loads [packResources] and parses `appfilter.xml` into [iconMap]. */
     fun load(context: Context) {
-        packResources = context.packageManager.getResourcesForApplication(packageName)
-        val parser = getAppFilterParser(context) ?: return
+        // A broken or just removed pack must not crash the app; it keeps what was read so far.
+        try {
+            packResources = context.packageManager.getResourcesForApplication(packageName)
+            val (parser, source) = openAppFilter(context) ?: return
+            try {
+                parseAppFilter(parser)
+            } finally {
+                source.close()
+            }
+        } catch (e: PackageManager.NameNotFoundException) {
+            e.printStackTrace()
+        } catch (e: IOException) {
+            e.printStackTrace()
+        } catch (e: XmlPullParserException) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun parseAppFilter(parser: XmlPullParser) {
         val prefix = "ComponentInfo{"
         val prefixLength = prefix.length
         val suffix = "}"
@@ -66,37 +83,25 @@ class IconPackResources(
                         }
                     }
                 }
-            } catch (e: PackageManager.NameNotFoundException) {
-                e.printStackTrace()
-            } catch (e: IOException) {
-                e.printStackTrace()
             } catch (e: IllegalStateException) {
-                e.printStackTrace()
-            } catch (e: XmlPullParserException) {
                 e.printStackTrace()
             }
         }
     }
 
-    private fun getAppFilterParser(context: Context): XmlPullParser? {
+    /** The `appfilter` parser and the resource to close after reading it. */
+    private fun openAppFilter(context: Context): Pair<XmlPullParser, AutoCloseable>? {
         val name = "appfilter"
-        return try {
-            val resources = context.packageManager.getResourcesForApplication(packageName)
-            val identifier = resources.getIdentifier(name, "xml", packageName)
-            if (identifier != 0) {
-                context.packageManager.getXml(packageName, identifier, null)
-            } else {
-                XmlPullParserFactory.newInstance().newPullParser().apply {
-                    setInput(resources.assets.open("$name.xml"), Xml.Encoding.UTF_8.toString())
-                }
-            }
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        } catch (_: IOException) {
-            null
-        } catch (_: XmlPullParserException) {
-            null
+        val resources = context.packageManager.getResourcesForApplication(packageName)
+        val identifier = resources.getIdentifier(name, "xml", packageName)
+        if (identifier != 0) {
+            val parser = context.packageManager.getXml(packageName, identifier, null) ?: return null
+            return parser to parser
         }
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        val stream = resources.assets.open("$name.xml")
+        parser.setInput(stream, Xml.Encoding.UTF_8.toString())
+        return parser to stream
     }
 
     companion object {

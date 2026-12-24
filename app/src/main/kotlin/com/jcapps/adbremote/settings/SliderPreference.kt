@@ -56,9 +56,11 @@ class SliderPreference(context: Context, attrs: AttributeSet) : Preference(conte
         binding.textTitle.text = titleText
         binding.slider.valueFrom = valueFrom
         binding.slider.valueTo = valueTo
-        binding.slider.value = getPersistedFloat(defaultValue)
         binding.slider.stepSize = stepSize
         binding.slider.isTickVisible = tickVisible
+        // Rows are recycled: a listener of an earlier bind would persist into another preference.
+        binding.slider.clearOnChangeListeners()
+        binding.slider.value = getPersistedFloat(defaultValue)
         binding.slider.addOnChangeListener { _, value, fromUser ->
             if (fromUser) {
                 persistFloat(value)

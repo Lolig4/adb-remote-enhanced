@@ -28,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -54,15 +53,20 @@ class ClipboardGetFragment : BaseFragment<DialogClipboardGetBinding>() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri: Uri? ->
             // obf: C3733 case 10
             if (uri != null) {
-                viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val contentResolver = requireContext().contentResolver
+                    val file = imageFile
                     // obf: C0546
-                    runCatching {
-                        requireContext().contentResolver.openOutputStream(uri)?.use { outputStream ->
-                            FileInputStream(imageFile).use { it.copyTo(outputStream) }
-                        }
+                    val isSaved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            file != null && contentResolver.openOutputStream(uri)?.use { outputStream ->
+                                file.inputStream().use { it.copyTo(outputStream) }
+                            } != null
+                        }.getOrDefault(false)
                     }
                     val root = binding.root
-                    Snackbar.make(root, root.resources.getText(R.string.clipboard_image_saved), Snackbar.LENGTH_SHORT).show()
+                    val message = if (isSaved) R.string.clipboard_image_saved else R.string.unexpected_error_occurred
+                    Snackbar.make(root, root.resources.getText(message), Snackbar.LENGTH_SHORT).show()
                 }
             }
         }

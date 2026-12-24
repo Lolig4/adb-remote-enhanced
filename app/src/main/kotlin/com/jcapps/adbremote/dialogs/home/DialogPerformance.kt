@@ -109,7 +109,7 @@ class DialogPerformance(
                             val totalText = Formatter.formatShortFileSize(requireContext(), total)
                             val usedText = Formatter.formatShortFileSize(requireContext(), used)
                             val hundred = 100L
-                            val usedPercent = (used * hundred) / total
+                            val usedPercent = if (total > 0) (used * hundred) / total else 0L
                             val text = getString(
                                 R.string.use_available_total,
                                 usedText,

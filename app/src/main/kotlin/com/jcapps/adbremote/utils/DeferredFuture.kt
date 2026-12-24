@@ -5,6 +5,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
@@ -43,7 +44,7 @@ private class DeferredFuture<T>(
     }
 
     override fun get(timeout: Long, unit: TimeUnit): T {
-        latch.await(timeout, unit)
+        if (!latch.await(timeout, unit)) throw TimeoutException()
         return getCompleted()
     }
 

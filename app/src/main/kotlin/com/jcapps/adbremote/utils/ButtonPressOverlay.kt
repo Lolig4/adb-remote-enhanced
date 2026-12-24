@@ -16,6 +16,8 @@ class ButtonPressOverlay(
     // obf: m5072
     fun show(@DrawableRes icon: Int) {
         iconView.apply {
+            // A fade-out still running would hide the new icon.
+            animate().cancel()
             setImageResource(icon)
             visibility = View.VISIBLE
             alpha = 1.0f

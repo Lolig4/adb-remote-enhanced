@@ -109,7 +109,9 @@ class AdbRemoteApp :
 
     override fun onActivityStopped(activity: Activity) {}
 
-    override fun onActivityDestroyed(activity: Activity) {}
+    override fun onActivityDestroyed(activity: Activity) {
+        if (currentActivity === activity) currentActivity = null
+    }
 
     companion object {
         // process-wide app context, set in onCreate; stands in for the native currentApplication()

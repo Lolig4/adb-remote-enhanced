@@ -29,7 +29,10 @@ object FtpMlsdParser {
     @Throws(IOException::class)
     fun FTPClient.mlstFile(pathname: String): FTPFile? {
         if (hasFeature("MLST")) {
-            return mlistFile(pathname)
+            // MLST replies with the pathname as sent; callers expect a bare name, as in listings.
+            return mlistFile(pathname)?.apply {
+                name = name.trimEnd('/').substringAfterLast('/').ifEmpty { name }
+            }
         }
         val file = File(pathname)
         val parent = file.parent ?: return rootEntry

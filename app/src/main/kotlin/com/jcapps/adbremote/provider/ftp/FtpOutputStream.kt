@@ -18,13 +18,23 @@ class FtpOutputStream(
 ) : DelegateOutputStream(outputStream) {
     // obf: C1331
 
+    private var isClosed = false
+
     override fun close() {
+        // Releasing twice would pool the same client twice.
+        if (isClosed) return
+        isClosed = true
+        var isCompleted = false
         try {
             super.close()
             if (!client.completePendingCommand()) {
                 client.throwNegativeReplyCodeException()
             }
+            isCompleted = true
         } finally {
+            if (!isCompleted) {
+                runCatching { client.disconnect() }.onFailure { it.printStackTrace() }
+            }
             FtpClientHelper.releaseClient(authority, client)
         }
     }

@@ -40,9 +40,9 @@ internal object SharedServer {
         return withLock {
             addToken(token)
             startTime(shellPid)?.let { File(LEASES, shellPid.toString()).writeText(it) }
-            val info = runningServer()
-            if (info != null && compareVersions(info.version, VERSION) >= 0) return@withLock true
-            stopServers(info)
+            val running = runningServer()
+            if (running != null && compareVersions(running, VERSION) >= 0) return@withLock true
+            stopServers()
             startDaemon()
             val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
@@ -68,16 +68,16 @@ internal object SharedServer {
     }
 
     /**
-     * Ends an older shared server and every server of an app version before this scheme: those hold
-     * the port but know only one phone's token.
+     * Ends an older shared server, one that no longer answers, and every server of an app version
+     * before this scheme: those hold the port but are of no use to this phone.
      */
-    private fun stopServers(info: Info?) {
+    private fun stopServers() {
         INFO.delete() // a dying server may still accept connections: join() must wait for the new one
         val main = ADBServer::class.java.name
         val pids = File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.filter { pid ->
             val args = commandLine(pid)
-            pid != android.os.Process.myPid() && main in args &&
-                (pid == info?.pid || ("--join" !in args && "--daemon" !in args))
+            // also daemons that are not announced (hung, or INFO lost): they would block the port
+            pid != android.os.Process.myPid() && main in args && "--join" !in args
         }
         pids.forEach { Shell.run("kill $it", false) }
         val deadline = System.currentTimeMillis() + 3000
@@ -106,7 +106,8 @@ internal object SharedServer {
         var lastUsed = System.currentTimeMillis()
         while (true) {
             Thread.sleep(LEASE_CHECK_MS)
-            if (hasLeases()) lastUsed = System.currentTimeMillis()
+            // locked: join() may just be writing a lease, which would look dead while half written
+            if (withLock { hasLeases() }) lastUsed = System.currentTimeMillis()
             if (System.currentTimeMillis() - lastUsed < IDLE_EXIT_MS) continue
             // under the lock, so a phone joining right now does not rely on a server that is leaving
             val leave = withLock { !hasLeases().also { if (!it) INFO.delete() } }
@@ -122,28 +123,20 @@ internal object SharedServer {
     } > 0
 
     @Volatile private var known: Set<String> = emptySet()
-    private var knownStamp = 0L to 0L
 
-    /** Whether [token] belongs to a registered phone; re-reads the file when a phone was added. */
+    /** Whether [token] belongs to a registered phone; re-reads the file for an unknown one. */
     fun isAllowed(token: String?): Boolean {
         if (token.isNullOrEmpty()) return false
         if (token in known) return true
-        synchronized(this) {
-            val stamp = TOKENS.lastModified() to TOKENS.length()
-            if (stamp != knownStamp) {
-                known = readTokens().toSet()
-                knownStamp = stamp
-            }
-        }
+        // no mtime check: it can be in whole seconds, and a full list keeps its length
+        known = readTokens().toSet()
         return token in known
     }
 
     // ---------------------------------------------------------------- helpers
 
-    private class Info(val pid: Int, val version: String)
-
-    /** The announced server if its process still runs and accepts connections. */
-    private fun runningServer(): Info? {
+    /** The announced server's version, if its process still runs and accepts connections. */
+    private fun runningServer(): String? {
         val parts = runCatching { INFO.readText().trim().split(' ') }.getOrNull() ?: return null
         val pid = parts.getOrNull(0)?.toIntOrNull() ?: return null
         val version = parts.getOrNull(2) ?: return null
@@ -151,7 +144,7 @@ internal object SharedServer {
         val reachable = runCatching {
             Socket().use { it.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), ADBServer.PORT), 2000) }
         }.isSuccess
-        return if (reachable) Info(pid, version) else null
+        return if (reachable) version else null
     }
 
     private fun readTokens(): List<String> =

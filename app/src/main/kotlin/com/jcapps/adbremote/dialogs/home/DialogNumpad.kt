@@ -204,9 +204,10 @@ class DialogNumpad : BaseBottomSheet<DialogNumpadBinding>() {
         )
         // obf: anonymous click listener case 0 — paste a number from the clipboard
         binding.inputLayoutPreview.setEndIconOnClickListener {
-            val number = requireContext().getClipboardText().toIntOrNull()
-            if (number != null) {
-                binding.inputText.text?.insert(binding.inputText.selectionEnd, number.toString())
+            val number = requireContext().getClipboardText()
+            // insert the text itself: a numeric conversion drops leading zeros and rejects long codes
+            if (number.toBigIntegerOrNull() != null) {
+                binding.inputText.text?.insert(binding.inputText.selectionEnd, number)
             }
         }
         // obf: anonymous click listener case 1 — copy to clipboard

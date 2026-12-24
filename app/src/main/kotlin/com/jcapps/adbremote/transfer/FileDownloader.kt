@@ -1,17 +1,17 @@
 package com.jcapps.adbremote.transfer
 
 import android.content.ContentResolver
+import android.os.ParcelFileDescriptor
 import androidx.documentfile.provider.DocumentFile
 import com.jcapps.adbremote.model.ProgressFTPFile
-import com.jcapps.adbremote.provider.common.DelegateOutputStream
 import com.jcapps.adbremote.provider.ftp.FtpClientHelper
 import com.jcapps.adbremote.utils.generateUniqueName
 import com.jcapps.adbremote.utils.getFileSize
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -52,25 +52,20 @@ class FileDownloader(
         val outputStream: OutputStream = runCatching {
             val pfd = contentResolver.openFileDescriptor(document.uri, "rw")
                 ?: throw TransferException("Failed to open ParcelFileDescriptor for " + document.uri)
-            val fileOutputStream = FileOutputStream(pfd.fileDescriptor)
-            if (offset > 0) {
-                fileOutputStream.channel.position(offset)
-            }
             // obf: C2449
-            object : DelegateOutputStream(fileOutputStream) {
-                override fun close() {
-                    super.close()
-                    pfd.close()
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).also { stream ->
+                if (offset > 0) {
+                    runCatching { stream.channel.position(offset) }.onFailure { stream.close() }.getOrThrow()
                 }
             }
         }.getOrElse { throw TransferException(it) }
-        val source = file.source
-        val ftpFile = FtpClientHelper.getFileOrNull(source)
-        if (ftpFile == null || !ftpFile.isFile) {
-            throw TransferException("File not found: " + source.toString())
-        }
-        FtpClientHelper.newInputStream(source, offset).use { input ->
-            outputStream.use { output ->
+        outputStream.use { output ->
+            val source = file.source
+            val ftpFile = FtpClientHelper.getFileOrNull(source)
+            if (ftpFile == null || !ftpFile.isFile) {
+                throw TransferException("File not found: " + source.toString())
+            }
+            FtpClientHelper.newInputStream(source, offset).use { input ->
                 val buffer = ByteArray(8192)
                 var lastUpdate = System.currentTimeMillis()
                 var bytesRead: Int
@@ -83,6 +78,10 @@ class FileDownloader(
                         lastUpdate = now
                     }
                 }
+            }
+            // A dropped data connection also ends the stream; pause instead of reporting success.
+            if (processedBytes < ftpFile.size) {
+                throw IOException("Incomplete transfer: " + file.fileName)
             }
         }
         processedBytes = file.size
@@ -100,9 +99,10 @@ class FileDownloader(
             target = target.findFile(name)
                 ?: target.createDirectory(name)
                 ?: throw TransferException(target.name + " is not a directory.")
-            folders[subDirs] = target
         }
         if (target.isDirectory) {
+            // Cached only once the whole chain resolved, so a failure can't cache a parent folder.
+            folders[subDirs] = target
             return target
         }
         throw TransferException(target.name + " is not a directory.")
@@ -168,24 +168,22 @@ class FileDownloader(
     /** Starts (or resumes) the download unless it is already running. */
     // obf: m4677
     fun start() {
-        val job = job
-        if (job == null || !job.isActive) {
-            // obf: C1672
-            this.job = scope.launch {
-                while (currentIndex < files.size) {
-                    val file = files[currentIndex]
-                    try {
-                        download(file)
-                    } catch (e: TransferException) {
-                        onFileError(false, file.id, e)
-                    } catch (e: Exception) {
-                        onFileError(true, file.id, e)
-                        return@launch
-                    }
-                    currentIndex++
+        // obf: C1672
+        launchTransfer {
+            while (currentIndex < files.size) {
+                ensureActive()
+                val file = files[currentIndex]
+                try {
+                    download(file)
+                } catch (e: TransferException) {
+                    onFileError(false, file.id, e)
+                } catch (e: Exception) {
+                    onFileError(true, file.id, e)
+                    return@launchTransfer
                 }
-                updateTotalProgress(true)
+                currentIndex++
             }
+            updateTotalProgress(true)
         }
     }
 }

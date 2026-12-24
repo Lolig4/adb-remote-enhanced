@@ -12,7 +12,7 @@ import com.jcapps.adbremote.utils.generateUniqueName
 import com.jcapps.adbremote.utils.toPickedFile
 import com.jcapps.adbremote.utils.toTreeDocumentFile
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java8.nio.file.Path
@@ -47,12 +47,6 @@ class FileUploader(
         }
         val (fileName, offset) = getTarget(file)
         processedBytes = offset
-        val inputStream = try {
-            contentResolver.openInputStream(file.source)
-                ?: throw TransferException("Failed to open input stream.")
-        } catch (e: Exception) {
-            throw TransferException(e)
-        }
         val destFolder = file.destFolder
         val folder = FtpClientHelper.getFileOrNull(destFolder)
         if (folder == null) {
@@ -60,10 +54,23 @@ class FileUploader(
         } else if (!folder.isDirectory) {
             throw TransferException("Failed to create directory: " + (destFolder as FtpPath).toString())
         }
-        val outputStream = FtpClientHelper.newOutputStream((destFolder as FtpPath).resolve(fileName))
+        val inputStream = runCatching { contentResolver.openInputStream(file.source) }
+            .getOrElse { throw TransferException(it) }
+            ?: throw TransferException("Failed to open input stream.")
         inputStream.use { input ->
-            outputStream.use { output ->
-                input.skip(processedBytes)
+            // skip() may skip less than asked; appending from the wrong offset corrupts the file.
+            var toSkip = processedBytes
+            while (toSkip > 0) {
+                val skipped = input.skip(toSkip)
+                if (skipped > 0) {
+                    toSkip -= skipped
+                } else if (input.read() != -1) {
+                    toSkip--
+                } else {
+                    throw TransferException("Failed to resume: the source file is too short.")
+                }
+            }
+            FtpClientHelper.newOutputStream((destFolder as FtpPath).resolve(fileName)).use { output ->
                 val buffer = ByteArray(8192)
                 var lastUpdate = System.currentTimeMillis()
                 var bytesRead: Int
@@ -135,24 +142,22 @@ class FileUploader(
     /** Starts (or resumes) the upload unless it is already running. */
     // obf: m6075
     fun start() {
-        val job = job
-        if (job == null || !job.isActive) {
-            // obf: C3061
-            this.job = scope.launch {
-                while (currentIndex < files.size) {
-                    val file = files[currentIndex]
-                    try {
-                        upload(file)
-                    } catch (e: TransferException) {
-                        onFileError(false, file.id, e)
-                    } catch (e: Exception) {
-                        onFileError(true, file.id, e)
-                        return@launch
-                    }
-                    currentIndex++
+        // obf: C3061
+        launchTransfer {
+            while (currentIndex < files.size) {
+                ensureActive()
+                val file = files[currentIndex]
+                try {
+                    upload(file)
+                } catch (e: TransferException) {
+                    onFileError(false, file.id, e)
+                } catch (e: Exception) {
+                    onFileError(true, file.id, e)
+                    return@launchTransfer
                 }
-                updateTotalProgress(true)
+                currentIndex++
             }
+            updateTotalProgress(true)
         }
     }
 

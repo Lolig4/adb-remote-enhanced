@@ -44,9 +44,19 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private lateinit var frame: FrameLayout
 
-    @Volatile private var socket: Socket? = null
-    @Volatile private var out: DataOutputStream? = null
-    @Volatile private var running = false
+    /** One stream; every new surface gets its own, so a dying one cannot disturb its successor. */
+    private class Session {
+        @Volatile var running = true
+        @Volatile var socket: Socket? = null
+        @Volatile var out: DataOutputStream? = null
+
+        fun close() {
+            running = false
+            ignoreErrors { socket?.close() }
+        }
+    }
+
+    private var session: Session? = null
     private var videoW = 0
     private var videoH = 0
     private val sender = Executors.newSingleThreadExecutor()
@@ -103,9 +113,11 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (running) return
-        running = true
-        thread(name = "mirror") { runStream(holder) }
+        if (session?.running == true) return
+        val current = Session()
+        session = current
+        showStatus(getString(R.string.mirror_connecting))
+        thread(name = "mirror") { runStream(holder, current) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
@@ -119,8 +131,7 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun stop() {
-        running = false
-        runCatching { socket?.close() }
+        session?.close()
     }
 
     private fun showStatus(text: String?) = runOnUiThread {
@@ -128,69 +139,86 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         status.visibility = if (text == null) View.GONE else View.VISIBLE
     }
 
-    private fun runStream(holder: SurfaceHolder) {
+    private fun runStream(holder: SurfaceHolder, session: Session) {
         val ip = PreferenceManager.getDefaultSharedPreferences(this).getString("current_device_ip", null)
         if (ip == null) { showStatus(getString(R.string.mirror_failed)); return }
         // the very first connection may fail while the server is still starting: try a few times
         var s: Socket? = null
         for (attempt in 0 until 3) {
+            val candidate = Socket()
+            // published before connecting, so that stop() can abort the connect
+            session.socket = candidate
+            if (!session.running) return
             try {
-                s = Socket().apply { connect(InetSocketAddress(ip, PORT), 4000); tcpNoDelay = true }
+                candidate.connect(InetSocketAddress(ip, PORT), 4000)
+                candidate.tcpNoDelay = true
+                s = candidate
                 break
             } catch (e: IOException) {
-                if (!running) return
+                ignoreErrors { candidate.close() }
+                if (!session.running) return
                 Thread.sleep(700)
             }
         }
         if (s == null) { showStatus(getString(R.string.mirror_failed)); return }
-        socket = s
         var codec: MediaCodec? = null
+        var renderer: Thread? = null
         try {
             val o = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
-            out = o
             val maxSize = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels).coerceAtMost(1920)
             o.write((NativeConfig.apiInterceptorToken + "\n" + maxSize + " 6000000\n").toByteArray()); o.flush()
             val input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
-            videoW = input.readInt(); videoH = input.readInt()
-            runOnUiThread { fitSurface() }
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoW, videoH)
-            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(format, holder.surface, null, 0)
-                start()
+            val width = input.readInt()
+            val height = input.readInt()
+            // only now: input events must not get in front of the token line
+            session.out = o
+            runOnUiThread {
+                if (session.running) { videoW = width; videoH = height; fitSurface() }
             }
-            val c = codec
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec = c
+            c.configure(format, holder.surface, null, 0)
+            c.start()
             // render every decoded frame right away (lowest latency)
-            thread(name = "mirror-render") {
+            val render = thread(name = "mirror-render") {
                 val info = MediaCodec.BufferInfo()
                 try {
-                    while (running) {
+                    while (session.running) {
                         val i = c.dequeueOutputBuffer(info, 100_000)
                         if (i >= 0) c.releaseOutputBuffer(i, true)
                     }
                 } catch (_: Exception) {}
             }
+            renderer = render
             var first = true
             var buf = ByteArray(1 shl 16)
-            while (running) {
+            while (session.running) {
                 val flags = input.readInt()
                 val size = input.readInt()
                 if (buf.size < size) buf = ByteArray(size)
                 input.readFully(buf, 0, size)
-                val index = c.dequeueInputBuffer(500_000)
-                if (index < 0) continue
+                // wait for a free buffer: dropping a frame would corrupt the H.264 stream
+                var index = -1
+                while (index < 0 && session.running) {
+                    check(render.isAlive) { "decoder stopped" }
+                    index = c.dequeueInputBuffer(500_000)
+                }
+                if (index < 0) break
                 c.getInputBuffer(index)!!.apply { clear(); put(buf, 0, size) }
                 val codecFlags = if (flags and FLAG_CONFIG != 0) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
                 c.queueInputBuffer(index, 0, size, System.nanoTime() / 1000, codecFlags)
                 if (first && codecFlags == 0) { first = false; showStatus(null) }
             }
         } catch (e: Exception) {
-            if (running) showStatus(getString(R.string.mirror_lost))
+            if (session.running) showStatus(getString(R.string.mirror_lost))
         } finally {
-            running = false
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { s.close() }
-            out = null
+            session.close()
+            session.out = null
+            // the render thread must be out of the codec before it is released
+            ignoreErrors { renderer?.join(1000) }
+            ignoreErrors { codec?.stop() }
+            ignoreErrors { codec?.release() }
         }
     }
 
@@ -212,9 +240,10 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun sendKey(code: Int) = send { it.writeByte(2); it.writeInt(code) }
 
     private fun send(block: (DataOutputStream) -> Unit) {
+        val current = session ?: return
         if (sender.isShutdown) return
         sender.execute {
-            val o = out ?: return@execute
+            val o = current.out ?: return@execute
             try { synchronized(o) { block(o); o.flush() } } catch (_: IOException) {}
         }
     }
@@ -222,5 +251,13 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     companion object {
         const val PORT = 3126
         const val FLAG_CONFIG = 1
+
+        /** For cleanup calls whose failure changes nothing. */
+        private inline fun ignoreErrors(block: () -> Unit) {
+            try {
+                block()
+            } catch (_: Exception) {
+            }
+        }
     }
 }

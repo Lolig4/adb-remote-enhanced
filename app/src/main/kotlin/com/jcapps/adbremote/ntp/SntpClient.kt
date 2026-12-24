@@ -124,17 +124,13 @@ class SntpClient(
     fun cachedTime(): SafeTimeInfo? {
         val now = options.elapsedTime()
         val cache = cacheManager.cache
-        val cached = cache.timeInfo
-        var valid = false
-        if (cached != null) {
-            val invalid = cached.responseTimestamp > now
-            if (invalid) cache.timeInfo = null
-            valid = !invalid
+        // Read once: another thread may replace or clear the cache meanwhile.
+        val cached = cache.timeInfo ?: return null
+        if (cached.responseTimestamp > now) {
+            cache.timeInfo = null
+            return null
         }
-        if (!valid) return null
-        val info = cache.timeInfo!!
-        val responseTimestamp = info.responseTimestamp
-        return SafeTimeInfo(info.timeOffset, (now - responseTimestamp) + info.timestamp, responseTimestamp, info.timeInfo)
+        return cached.copy(timestamp = (now - cached.responseTimestamp) + cached.timestamp)
     }
 
     /**

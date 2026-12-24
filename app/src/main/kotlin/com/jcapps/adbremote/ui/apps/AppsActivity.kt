@@ -30,7 +30,6 @@ import com.jcapps.adbremote.model.AppState
 import com.jcapps.adbremote.model.AppType
 import com.jcapps.adbremote.model.AppsTab
 import com.jcapps.adbremote.model.TvSupport
-import com.jcapps.adbremote.prefs.AppPrefs
 import com.jcapps.adbremote.services.AdbService
 import com.jcapps.adbremote.ui.BaseActivity
 import com.jcapps.adbremote.utils.AdbServiceLauncher
@@ -42,6 +41,7 @@ import com.jcapps.adbremote.viewmodels.AppViewModel
 import com.jcapps.adbremote.views.State
 import com.jcapps.adbremote.views.StateView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,9 +66,6 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
 
     // obf: f1683 (C0592 case 8)
     private val favApps: FavApps by lazy { FavApps(dataStore) }
-
-    // obf: f1674 (C0592 default)
-    private val appPrefs: AppPrefs by lazy { AppPrefs(dataStore) }
 
     // obf: f1673 (C0592 case 1; synthetic ctor mask 2 = onConnected default; onDisconnected = C0592 case 3)
     private val adbServiceLauncher: AdbServiceLauncher by lazy {
@@ -129,6 +126,8 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
 
     // obf: f1685
     private var searchQuery: String? = null
+
+    private var filterJob: Job? = null
 
     // obf: f1678
     private var type: AppType = AppType.USER
@@ -253,11 +252,11 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
             }
         })
         if (toolType == AppsTab.APPS) {
-            menu?.findItem(R.id.action_force_stop_all)?.isVisible = false
+            menu.findItem(R.id.action_force_stop_all)?.isVisible = false
         }
-        menu?.findItem(R.id.sort_by_name)?.let { updateSortItem(it) }
+        menu.findItem(R.id.sort_by_name)?.let { updateSortItem(it) }
         // Rebuild addition: round "+" button -> sideload screen (Apps only, not Processes)
-        menu?.findItem(R.id.install_apk)?.let { item ->
+        menu.findItem(R.id.install_apk)?.let { item ->
             item.isVisible = toolType == AppsTab.APPS
             item.actionView?.findViewById<android.view.View>(R.id.install_button)?.setOnClickListener {
                 installLauncher.launch(android.content.Intent(this, com.jcapps.adbremote.ui.install.InstallActivity::class.java))
@@ -330,11 +329,15 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
     /** Applies search, filters, sort and ad slots to [apps] on IO, then submits on Main. */
     // obf: m864 (R8-static; body = suspend lambda C1553, Main part C2006, commit callback RunnableC3440 case 1)
     private fun filterApps() {
-        lifecycleScope.launch(Dispatchers.IO) {
+        // only the newest result may be shown (every keystroke filters again)
+        filterJob?.cancel()
+        val source = apps
+        val query = searchQuery
+        filterJob = lifecycleScope.launch(Dispatchers.IO) {
             // obf: C1553 (C3559 = Ref.ObjectRef)
-            var list = apps
-            if (searchQuery != null) {
-                list = list.filter { it.name.contains(searchQuery!!, ignoreCase = true) }
+            var list = source
+            if (query != null) {
+                list = list.filter { it.name.contains(query, ignoreCase = true) }
             }
             if (type != AppType.ALL) {
                 list = list.filter { it.isSystemApp == (type == AppType.SYSTEM) }
@@ -349,12 +352,7 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
                 list = list.filter { it.isTvSupported == (tvSupport == TvSupport.SUPPORTED) }
             }
             // obf: C3116 case 2 / case 3
-            if (sortAscending) {
-                list = list.sortedBy { it.name }
-            }
-            if (!sortAscending) {
-                list = list.sortedByDescending { it.name }
-            }
+            list = if (sortAscending) list.sortedBy { it.name } else list.sortedByDescending { it.name }
             withContext(Dispatchers.Main) {
                 // obf: C2006
                 stateView.setState(if (list.isEmpty()) State.EMPTY else State.SUCCESS)
@@ -509,8 +507,9 @@ class AppsActivity : BaseActivity(), SearchView.OnQueryTextListener {
     private fun updateFavApps(onUpdated: () -> Unit) {
         lifecycleScope.launch(Dispatchers.IO) {
             // obf: C0618
-            adapter.favApps = favApps.getApps(ipAddress).map { it.packageName }
+            val favorites = favApps.getApps(ipAddress).map { it.packageName }
             withContext(Dispatchers.Main) {
+                adapter.favApps = favorites
                 // obf: C0444
                 onUpdated()
             }

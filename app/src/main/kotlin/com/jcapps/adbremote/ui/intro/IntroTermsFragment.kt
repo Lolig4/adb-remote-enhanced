@@ -51,10 +51,11 @@ class IntroTermsFragment : BaseIntroFragment<IntroTermsBinding>() {
             binding.scrollTerms.visibility = View.VISIBLE
         }
         // obf: C0356
-        lifecycleScope.launch(Dispatchers.IO) {
+        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val request = Request.Builder().url(Constants.termsMarkdownUrl).build()
-                val terms = OkHttpClient().newCall(request).execute().body?.string()
+                // an HTTP error page must not be shown as the terms
+                val terms = OkHttpClient().newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
                 // obf: C3110
                 withContext(Dispatchers.Main) { onTermsLoaded(terms) }
             } catch (e: Exception) {

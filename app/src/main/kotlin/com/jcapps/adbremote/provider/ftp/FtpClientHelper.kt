@@ -10,7 +10,8 @@ import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
 import java8.nio.file.Path
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPClientConfig
@@ -71,8 +72,13 @@ object FtpClientHelper {
     fun newByteChannel(path: Path, append: Boolean): FtpFileByteChannel {
         val authority = path.ftpAuthority
         val client = acquireClient(authority)
-        if (!client.hasFeature("REST")) {
-            throw IOException("Missing feature " + "REST")
+        try {
+            if (!client.hasFeature("REST")) {
+                throw IOException("Missing feature " + "REST")
+            }
+        } catch (t: Throwable) {
+            releaseClient(authority, client)
+            throw t
         }
         return FtpFileByteChannel(client, { releaseClient(authority, client) }, path.toString(), append)
     }
@@ -83,6 +89,7 @@ object FtpClientHelper {
         val authority = path.ftpAuthority
         val client = acquireClient(authority)
         try {
+            directoryFilesCache.remove(path)
             val outputStream = client.appendFileStream(path.toString())
                 ?: client.throwNegativeReplyCodeException()
             return FtpOutputStream(outputStream, authority, client)
@@ -106,21 +113,23 @@ object FtpClientHelper {
     // obf: m5813 — stat from cache or fetch (MLST)
     @Throws(IOException::class)
     fun getFileFromCache(path: Path, noFollowLinks: Boolean): FTPFile {
-        synchronized(directoryFilesCache) {
-            val cachedFile = directoryFilesCache[path]
-            if (cachedFile != null) {
-                if (!cachedFile.isSymbolicLink || !noFollowLinks) {
+        // Only the lookup is locked: holding the cache lock over MLST would stall every other caller.
+        val cachedFile = synchronized(directoryFilesCache) {
+            directoryFilesCache[path]?.also {
+                if (!it.isSymbolicLink || !noFollowLinks) {
                     directoryFilesCache.remove(path)
                 }
-                return cachedFile
             }
-            val authority = path.ftpAuthority
-            val client = acquireClient(authority)
-            try {
-                return client.mlstFile(path.toString()) ?: client.throwNegativeReplyCodeException()
-            } finally {
-                releaseClient(authority, client)
-            }
+        }
+        if (cachedFile != null) {
+            return cachedFile
+        }
+        val authority = path.ftpAuthority
+        val client = acquireClient(authority)
+        try {
+            return client.mlstFile(path.toString()) ?: client.throwNegativeReplyCodeException()
+        } finally {
+            releaseClient(authority, client)
         }
     }
 
@@ -151,21 +160,28 @@ object FtpClientHelper {
                 } catch (e: IOException) {
                     e.printStackTrace()
                 }
-                client.disconnect()
-            } else {
-                client.disconnect()
             }
+            disconnectQuietly(client)
         }
     }
 
     // obf: m5815 — return a client to the pool (or disconnect if dead)
     fun releaseClient(authority: FtpAuthority, client: FTPClient) {
         if (!client.isConnected) {
-            client.disconnect()
+            disconnectQuietly(client)
             return
         }
         synchronized(clientPool) {
             clientPool.getOrPut(authority) { ArrayList() }.add(client)
+        }
+    }
+
+    // A dead connection may fail to close; that must not fail the surrounding operation.
+    private fun disconnectQuietly(client: FTPClient) {
+        try {
+            client.disconnect()
+        } catch (e: IOException) {
+            e.printStackTrace()
         }
     }
 
@@ -307,28 +323,32 @@ object FtpClientHelper {
     fun createFile(path: Path) {
         val authority = path.ftpAuthority
         val client = acquireClient(authority)
-        try {
-            val outputStream = client.storeFileStream(path.toString())
-                ?: client.throwNegativeReplyCodeException()
-            FtpOutputStream(outputStream, authority, client).close()
+        directoryFilesCache.remove(path)
+        val outputStream = try {
+            client.storeFileStream(path.toString()) ?: client.throwNegativeReplyCodeException()
         } catch (t: Throwable) {
             releaseClient(authority, client)
             throw t
         }
+        // close() releases the client itself, also when it fails.
+        FtpOutputStream(outputStream, authority, client).close()
     }
 
     // obf: m5824 — suspend connectivity check (3 s NOOP timeout) used by FilesActivity
-    suspend fun isReachable(authority: FtpAuthority): Boolean {
-        val client = runCatching { createClient(authority) }.getOrNull() ?: return false
-        return try {
-            withTimeout(3000L) {
-                client.noop()
-                true
-            }
-        } catch (e: Exception) {
+    suspend fun isReachable(authority: FtpAuthority): Boolean = withContext(Dispatchers.IO) {
+        val client = runCatching { createClient(authority) }.getOrNull() ?: return@withContext false
+        // A socket timeout, as a coroutine timeout cannot interrupt the blocking NOOP.
+        val isAlive = try {
+            val previousTimeout = client.soTimeout
+            client.soTimeout = 3000
+            client.sendNoOp().also { client.soTimeout = previousTimeout }
+        } catch (e: IOException) {
             false
-        } finally {
-            releaseClient(authority, client)
         }
+        if (!isAlive) {
+            disconnectQuietly(client)
+        }
+        releaseClient(authority, client)
+        isAlive
     }
 }

@@ -90,6 +90,7 @@ class ServerInstaller(
                         onServerFile(serverFile.path)
                     }
                 } catch (e: Exception) {
+                    serverFile.delete() // a partial copy would pass as up to date from now on
                     onServerFile(null)
                 }
             }

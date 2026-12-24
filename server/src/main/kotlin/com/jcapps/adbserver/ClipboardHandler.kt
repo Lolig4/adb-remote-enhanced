@@ -25,6 +25,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.lang.reflect.Method
 
 /**
@@ -124,6 +125,7 @@ class ClipboardHandler(param: Param, private val action: Action) : BaseHandler(p
             val input = ParcelFileDescriptor.AutoCloseInputStream(pfd)
             response.sendStream(input, input.channel.size())
         } catch (e: Exception) {
+            MiscUtils.ignoreExceptions { pfd.close() }
             // Fixed (rebuild): answer as a normal JSON error instead of a stack trace typed as an image.
             response.headers.set("Content-Type", "application/json; charset=utf-8")
             response.send("{\"message\":\"Failed to get image from clipboard.\",\"status\":false}")
@@ -222,8 +224,18 @@ class ClipboardHandler(param: Param, private val action: Action) : BaseHandler(p
                             if (clipboardDir.exists() || clipboardDir.mkdir()) {
                                 // Fixed (rebuild): the original overwrote this with the hard-coded
                                 // /storage/emulated/0/Pictures/Clipboard, ignoring the dir created above.
-                                imageFile = File(clipboardDir, part.filename)
-                                val output = FileOutputStream(imageFile!!)
+                                // only the last segment: a missing or "../" file name must not
+                                // crash the server or leave the directory
+                                val fileName = File(part.filename.orEmpty()).name
+                                    .takeUnless { it.isEmpty() || it == ".." || it == "." } ?: "image"
+                                val target = File(clipboardDir, fileName)
+                                val output = try {
+                                    FileOutputStream(target)
+                                } catch (e: IOException) {
+                                    errMessage = e.toString()
+                                    return@MultipartCallback
+                                }
+                                imageFile = target
                                 imageFileOutputStream = output
                                 // obf: C0043 mode 2 (data callback) + C0345 (write error callback)
                                 body.setDataCallback(DataCallback { _, bb: ByteBufferList ->

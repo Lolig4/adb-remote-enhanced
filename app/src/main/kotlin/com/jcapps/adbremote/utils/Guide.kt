@@ -1,19 +1,18 @@
 package com.jcapps.adbremote.utils
 
 import android.content.Context
-import androidx.preference.PreferenceManager
+import com.jcapps.adbremote.Constants
 import com.jcapps.adbremote.model.Link
-import com.jcapps.adbremote.prefs.AppPrefs
 
 /*
  * App top-level helpers for the website guide pages (merged into helper class `b` by R8).
  * Claimed by group main-b (b.m996 / b.m1033).
  */
 
-/** `<preferredWebsite>/<path>`, or `<preferredWebsite>/<lang>/<path>` for non-English UI languages. */
+/** `<website>/<path>`, or `<website>/<lang>/<path>` for non-English UI languages. */
 // obf: b.m996
 fun getGuideUrl(context: Context, path: String): String {
-    val website = AppPrefs(PreferenceManager.getDefaultSharedPreferences(context)).config.preferredWebsite
+    val website = Constants.website
     val language = resolveLanguage(context)
     if (language == "en") {
         return "$website/$path"

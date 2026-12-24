@@ -27,6 +27,13 @@ object ApiClient {
     //  artifact takes only (directory, taskRunner)); 10 MiB is a placeholder.
     private const val HTTP_CACHE_SIZE = 10L * 1024 * 1024
 
+    private var cache: Cache? = null
+
+    // one instance only: several Cache objects on the same directory corrupt each other
+    @Synchronized
+    private fun httpCache(cacheDir: File): Cache =
+        cache ?: Cache(File(cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_SIZE).also { cache = it }
+
     /**
      * ADB-server API for [ipAddress]; when [cacheDir] is given, responses are cached for 1 day
      * (network interceptor rewrites Cache-Control, drops Pragma).
@@ -37,7 +44,7 @@ object ApiClient {
         val token = NativeConfig.apiInterceptorToken
         val builder = OkHttpClient.Builder()
         if (cacheDir != null) {
-            builder.cache(Cache(File(cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_SIZE))
+            builder.cache(httpCache(cacheDir))
             builder.addNetworkInterceptor(
                 // obf: C1212 case 3
                 Interceptor { chain ->
@@ -72,7 +79,7 @@ object ApiClient {
     /** Removes every cached `.../apps` response from the HTTP cache in [cacheDir]. */
     // obf: m2145
     fun clearAppsCache(cacheDir: File) {
-        val urls = Cache(File(cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_SIZE).urls()
+        val urls = httpCache(cacheDir).urls()
         while (urls.hasNext()) {
             if (urls.next().endsWith("/apps")) {
                 urls.remove()

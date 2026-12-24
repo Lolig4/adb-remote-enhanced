@@ -7,9 +7,10 @@ import com.jcapps.adbremote.provider.ftp.FtpPath
 import com.jcapps.adbremote.utils.generateUniqueName
 import com.jcapps.adbremote.utils.listFilesRecursively
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java8.nio.file.Path
 import kotlin.coroutines.resume
 
@@ -25,10 +26,12 @@ class FtpFileCopier(
     // obf: f11979
     private val destPath: Path,
     // obf: f11980
-    private val files: List<ProgressFTPFile>,
+    files: List<ProgressFTPFile>,
     listener: TransferListener,
 ) : FileTransfer(listener, files.sumOf { it.size }, ArrayList(List(files.size) { 0L })) {
     // obf: C3362
+
+    private val files: MutableList<ProgressFTPFile> = files.toMutableList()
 
     // obf: EnumC3622
     enum class Type {
@@ -116,7 +119,6 @@ class FtpFileCopier(
         if (sourceFile == null || !sourceFile.isFile) {
             throw TransferException("File not found: " + source.toString())
         }
-        val inputStream = FtpClientHelper.newInputStream(source, offset)
         val destFolder = getDestFolder(file)
         val folder = FtpClientHelper.getFileOrNull(destFolder)
         if (folder == null) {
@@ -124,9 +126,8 @@ class FtpFileCopier(
         } else if (!folder.isDirectory) {
             throw TransferException("Failed to create directory: " + destFolder.toString())
         }
-        val outputStream = FtpClientHelper.newOutputStream((destFolder as FtpPath).resolve(fileName))
-        inputStream.use { input ->
-            outputStream.use { output ->
+        FtpClientHelper.newInputStream(source, offset).use { input ->
+            FtpClientHelper.newOutputStream((destFolder as FtpPath).resolve(fileName)).use { output ->
                 val buffer = ByteArray(8192)
                 var lastUpdate = System.currentTimeMillis()
                 var bytesRead: Int
@@ -141,6 +142,10 @@ class FtpFileCopier(
                 }
             }
         }
+        // A dropped data connection also ends the stream; pause instead of reporting success.
+        if (processedBytes < sourceFile.size) {
+            throw IOException("Incomplete transfer: " + file.fileName)
+        }
         processedBytes = file.size
         onFileCompleted(file.id, file.size)
     }
@@ -148,31 +153,29 @@ class FtpFileCopier(
     /** Starts (or resumes) the copy/move unless it is already running. */
     // obf: m5924
     fun start() {
-        val job = job
-        if (job == null || !job.isActive) {
-            // obf: C0441
-            this.job = scope.launch {
-                while (currentIndex < files.size) {
-                    val file = files[currentIndex]
-                    try {
-                        when (type) {
-                            Type.COPY -> copy(file)
-                            Type.MOVE -> move(file)
-                        }
-                    } catch (e: TransferException) {
-                        isSuccessful = false
-                        onFileError(false, file.id, e)
-                    } catch (e: Exception) {
-                        onFileError(true, file.id, e)
-                        return@launch
+        // obf: C0441
+        launchTransfer {
+            while (currentIndex < files.size) {
+                ensureActive()
+                val file = files[currentIndex]
+                try {
+                    when (type) {
+                        Type.COPY -> copy(file)
+                        Type.MOVE -> move(file)
                     }
-                    currentIndex++
+                } catch (e: TransferException) {
+                    isSuccessful = false
+                    onFileError(false, file.id, e)
+                } catch (e: Exception) {
+                    onFileError(true, file.id, e)
+                    return@launchTransfer
                 }
-                if (type == Type.MOVE && isSuccessful) {
-                    runCatching { FtpClientHelper.removeDirectory(sourcePath) }
-                }
-                updateTotalProgress(true)
+                currentIndex++
             }
+            if (type == Type.MOVE && isSuccessful) {
+                runCatching { FtpClientHelper.removeDirectory(sourcePath) }
+            }
+            updateTotalProgress(true)
         }
     }
 
@@ -183,13 +186,26 @@ class FtpFileCopier(
         val fileName = file.fileName
         return when (action) {
             ConflictAction.REPLACE -> {
-                FtpClientHelper.deleteFile(parentDestPath.resolve(fileName))
+                val target = parentDestPath.resolve(fileName)
+                // Pasting into the file's own folder: deleting the target would delete the source.
+                if (target == file.source) {
+                    throw TransferException("Source and destination are the same file.")
+                }
+                FtpClientHelper.deleteFile(target)
                 fileName
             }
             ConflictAction.SKIP -> throw TransferException("File skipped.")
-            ConflictAction.KEEP_BOTH -> generateUniqueName(fileName) {
-                // obf: C0953 case 0
-                FtpClientHelper.getFileOrNull(parentDestPath.resolve(it)) == null
+            ConflictAction.KEEP_BOTH -> {
+                val newName = generateUniqueName(fileName) {
+                    // obf: C0953 case 0
+                    FtpClientHelper.getFileOrNull(parentDestPath.resolve(it)) == null
+                }
+                // Remembered so that a resume appends to the new copy, not to the existing file.
+                files[currentIndex] = ProgressFTPFile(
+                    file.id, file.name, newName, file.size, file.isDirectory,
+                    file.source, file.mimeType, file.subDirs,
+                )
+                newName
             }
         }
     }
@@ -202,7 +218,7 @@ class FtpFileCopier(
     /** Target file name and the offset to resume from (asks on name conflicts). */
     // obf: m5927
     private suspend fun getTarget(file: ProgressFTPFile): Pair<String, Long> {
-        val target = (destPath as FtpPath).resolve(file.name)
+        val target = (getDestFolder(file) as FtpPath).resolve(file.fileName)
         val ftpFile = FtpClientHelper.getFileOrNull(target)
         val fileName = file.fileName
         if (ftpFile == null) {

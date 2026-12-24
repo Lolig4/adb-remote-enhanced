@@ -73,7 +73,8 @@ class SupportedAppAdapter(
             card.setCardBackgroundColor(0)
             card.strokeWidth = 0
             card.setOnClickListener {
-                val app = differ.currentList[absoluteAdapterPosition]
+                val app = differ.currentList.getOrNull(absoluteAdapterPosition)
+                    ?: return@setOnClickListener
                 onClicked(app)
             }
         }

@@ -51,7 +51,7 @@ class AppsAdapter(
 
 
     // obf: f10810
-    lateinit var iconShape: ShapeAppearanceModel
+    var iconShape: ShapeAppearanceModel
 
     /** Package names of the current device's favourite apps. */
     // obf: f10803

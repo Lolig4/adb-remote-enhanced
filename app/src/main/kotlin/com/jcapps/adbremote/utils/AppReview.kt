@@ -1,10 +1,10 @@
 package com.jcapps.adbremote.utils
 
 import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import androidx.preference.PreferenceManager
 import com.google.android.play.core.review.ReviewManagerFactory
-import java.util.Timer
-import kotlin.concurrent.schedule
 
 /*
  * In-app review prompt. The two flags were R8-merged into the helper class `z8`; the prompt
@@ -33,11 +33,9 @@ inline fun requestAppReviewIfRecommended(activity: Activity) {
         val prefs = PreferenceManager.getDefaultSharedPreferences(activity)
         if (!prefs.getBoolean("app_review_recommended", false)) {
             // obf: C2696 case 0
-            Timer().schedule(300L) {
-                if (!activity.isDestroyed) {
-                    activity.runOnUiThread { launchAppReview(activity) }
-                }
-            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (!activity.isDestroyed) launchAppReview(activity)
+            }, 300L)
         }
     }
 }

@@ -5,7 +5,7 @@ import com.google.gson.Gson
 import com.jcapps.adbremote.utils.SecureStorage
 
 /**
- * Base for the JSON-in-SharedPreferences stores ([DevicesStore], [AppPrefs], ...):
+ * Base for the JSON-in-SharedPreferences stores ([DevicesStore], ...):
  * serializes values with [gson] and writes them to [dataStore], optionally encrypted with
  * [SecureStorage].
  */

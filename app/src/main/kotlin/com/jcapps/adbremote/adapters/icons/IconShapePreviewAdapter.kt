@@ -43,7 +43,7 @@ class IconShapePreviewAdapter(
     private val iconBackgroundColor: Int = ContextCompat.getColor(context, R.color.white)
 
     // obf: f6624
-    lateinit var iconShape: ShapeAppearanceModel
+    var iconShape: ShapeAppearanceModel
 
     // obf: f6613
     val appIconLoader = AppIconLoader(context)
@@ -91,11 +91,13 @@ class IconShapePreviewAdapter(
         init {
             // obf: ViewOnClickListenerC2376 case 13
             binding.root.setOnClickListener {
-                val data = getItem(bindingAdapterPosition) as Fav.Data
+                val data = currentList.getOrNull(bindingAdapterPosition) as? Fav.Data
+                    ?: return@setOnClickListener
                 onItemClicked?.invoke(data.app)
             }
             binding.root.setOnLongClickListener {
-                val data = getItem(bindingAdapterPosition) as Fav.Data
+                val data = currentList.getOrNull(bindingAdapterPosition) as? Fav.Data
+                    ?: return@setOnLongClickListener true
                 onItemLongClicked?.invoke(data.app)
                 true
             }
